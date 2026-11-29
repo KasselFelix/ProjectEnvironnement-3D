@@ -1183,18 +1183,22 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
          * passes) : courbe de son journal de tours au temps {@code now = itération − 1
          * + alpha} (les agents ont lu l'itération avant son incrément). Alpha vaut 0
          * en rendu image par image (modes gif et motion). {@code -Dagents.smooth=false}
-         * (lu à chaque frame) revient au rendu par cases.
+         * (lu à chaque frame) revient au rendu par cases. L'animation du squelette
+         * avance ici aussi, au même {@code now} ; {@code -Dagents.anim=false} (lu à
+         * chaque frame) dessine la pose de repos (display list).
          */
         private void updateAgentPoses() {
         	boolean smooth = !"false".equalsIgnoreCase(System.getProperty("agents.smooth"));
+        	boolean animate = !"false".equalsIgnoreCase(System.getProperty("agents.anim"));
         	agentsSmooth = smooth;
         	double alpha = frameByFrame() ? 0.0 : timeKeeper.alpha();
         	double now = _myWorld.getIteration() - 1 + alpha;
         	float normalizeHeight = (float) heightBooster * heightFactor;
+        	double hz = (config != null) ? config.simulationHz : 20;
         	java.util.List<Agent> list = _myWorld.agents;
         	for (int i = 0; i < list.size(); i++) {
         		list.get(i).updateRenderPose(_myWorld, now, smooth, normalizeHeight,
-        				MotionTrack.DEFAULT_MAX_TURN_DEG_PER_TICK);
+        				MotionTrack.DEFAULT_MAX_TURN_DEG_PER_TICK, hz, animate);
         	}
         }
 
@@ -2154,9 +2158,12 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
             long tick = a.motion.lastTick(), next = a.motion.lastNextTick();
             double now = _myWorld.getIteration() - 1;   // alpha = 0
             double u = (next > tick) ? (now - tick) / (double) (next - tick) : 0.0;
+            String anim = (a.anim != null && a.renderAnimated())
+                    ? String.format(java.util.Locale.ROOT, " marche=%.2f phase=%.3f", a.anim.walkWeight(), a.anim.walkPhase())
+                    : " anim=non";
             System.out.println(String.format(java.util.Locale.ROOT,
-                    "[autoshot] %s : case=(%d,%d) pose=(%.3f,%.3f) tour=%.2f cap=%.1f°",
-                    label, a.x, a.y, a.renderX(), a.renderY(), u, a.renderModelAngleDeg()));
+                    "[autoshot] %s : case=(%d,%d) pose=(%.3f,%.3f) tour=%.2f cap=%.1f°%s",
+                    label, a.x, a.y, a.renderX(), a.renderY(), u, a.renderModelAngleDeg(), anim));
         }
 
         /** Centre la vue 3D libre sur le cratère (épicentre figé en init). */
@@ -2207,6 +2214,8 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
          * dans le cadre) : mesure le coût des modèles vus de près.
          */
         private int perfFrames0;
+        /** Compteurs de skinning (GLBModel) au début de la mesure. */
+        private long perfSkinVerts0, perfSkinNanos0;
         private static final String PERF_FOLLOW = System.getProperty("perf.follow");
         /** Espèce suivie en mode perf et décalage de chaque animal dans la spirale (null hors suivi). */
         private java.util.List<? extends Agent> perfGroup;
@@ -2222,10 +2231,23 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
                     if (PERF_FOLLOW != null) startPerfFollow();
                     autoshotStep = 1;
                     return;
-                case 1: if (t >= 3000) { perfFrames0 = renderFrames; autoshotStep = 2; } break; // 3 s de chauffe (JIT, chargement)
+                case 1:
+                    if (t >= 3000) {   // 3 s de chauffe (JIT, chargement)
+                        perfFrames0 = renderFrames;
+                        perfSkinVerts0 = loader.GLBModel.skinnedVerticesTotal();
+                        perfSkinNanos0 = loader.GLBModel.skinNanosTotal();
+                        autoshotStep = 2;
+                    }
+                    break;
                 case 2:
                     if (t >= 15000) {
-                        System.out.printf("[autoshot] perf : FPS moyen=%.1f%n", (renderFrames - perfFrames0) / 12.0);
+                        int frames = Math.max(1, renderFrames - perfFrames0);
+                        long verts = loader.GLBModel.skinnedVerticesTotal() - perfSkinVerts0;
+                        long nanos = loader.GLBModel.skinNanosTotal() - perfSkinNanos0;
+                        System.out.printf(java.util.Locale.ROOT,
+                                "[autoshot] perf : FPS moyen=%.1f, sommets skinnés=%d/frame, skinning=%.3f ms/frame, %.2f ns/sommet%n",
+                                (renderFrames - perfFrames0) / 12.0, verts / frames, nanos / 1e6 / frames,
+                                verts > 0 ? (double) nanos / verts : 0.0);
                         if (PERF_FOLLOW == null) Runtime.getRuntime().halt(0);
                         shoot("perf-follow-" + PERF_FOLLOW.toLowerCase(java.util.Locale.ROOT));   // cadrage, après la mesure
                         autoshotStep = 3;

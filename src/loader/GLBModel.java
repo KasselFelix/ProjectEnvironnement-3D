@@ -4,12 +4,18 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
 import javax.imageio.ImageIO;
+import javax.media.opengl.GL;
 import javax.media.opengl.GL2;
 import javax.media.opengl.GLProfile;
+import javax.media.opengl.fixedfunc.GLPointerFunc;
+
+import com.jogamp.common.nio.Buffers;
 
 import com.jogamp.opengl.util.texture.Texture;
 import com.jogamp.opengl.util.texture.awt.AWTTextureIO;
@@ -24,7 +30,8 @@ import com.jogamp.opengl.util.texture.awt.AWTTextureIO;
  * dans {@link GLBData}, sans GL ; cette classe charge les textures et compile
  * les display lists. Le squelette et les clips sont exposés
  * ({@link #getSkeleton()}, {@link #getClips()}) ; la display list reste la pose
- * de repos.
+ * de repos, et {@link #drawSkinned} dessine une pose animée (skinning CPU, vertex
+ * arrays côté client).
  *
  * <p>Pourquoi un loader maison plutôt que jglTF : pour rester sur les 8 jars
  * JOGL essentiels (cf. {@code CLAUDE.md} — jglTF ajouterait plusieurs MB de
@@ -67,7 +74,26 @@ public final class GLBModel {
         Texture texture;     // baseColorTexture, ou null si couleur plate
         int[]   joints;      // 4 os par sommet, null sans skin
         float[] weights;     // 4 poids par sommet, null sans skin
+        // Dessin skinné (null si le modèle n'a pas de squelette) : sommets skinnés
+        // et tampons directs des vertex arrays (UV et indices remplis une fois).
+        float[] skinPos, skinNrm;
+        FloatBuffer posBuf, nrmBuf, texBuf;
+        IntBuffer idxBuf;
     }
+
+    /** Matrices globales et de skin de la pose en cours de dessin (16 floats par os). */
+    private float[] skinGlobals, skinMats;
+    /** Primitives gardées pour {@link #drawSkinned} (null sans squelette). */
+    private List<Prim> skinnedPrims = null;
+
+    // Compteurs cumulés du skinning (tous modèles, thread de rendu) : sommets
+    // skinnés et nanosecondes de calcul CPU (matrices et sommets, hors GL).
+    private static long skinnedVerticesTotal = 0, skinNanosTotal = 0;
+
+    /** Sommets skinnés depuis le lancement (tous modèles). */
+    public static long skinnedVerticesTotal() { return skinnedVerticesTotal; }
+    /** Temps CPU de skinning depuis le lancement, en nanosecondes (hors appels GL). */
+    public static long skinNanosTotal() { return skinNanosTotal; }
 
     /** Squelette du modèle (null si non skinné) et ses clips (vides sinon). */
     private final Skeleton skeleton;
@@ -206,6 +232,27 @@ public final class GLBModel {
         // (mouton, loup) — activer via retainPrimsForTinting=true à l'appel.
         if (retainPrimsForTinting) primsRetained = prims;
 
+        // Dessin skinné : tampons alloués une fois, réutilisés à chaque frame.
+        if (skeleton != null) {
+            int nj = skeleton.jointCount();
+            skinGlobals = new float[nj * 16];
+            skinMats = new float[nj * 16];
+            for (Prim p : prims) {
+                int nv = p.positions.length / 3;
+                p.skinPos = new float[nv * 3];
+                p.skinNrm = (p.normals != null) ? new float[nv * 3] : null;
+                p.posBuf = Buffers.newDirectFloatBuffer(nv * 3);
+                if (p.normals != null) p.nrmBuf = Buffers.newDirectFloatBuffer(nv * 3);
+                if (p.uvs != null) {
+                    p.texBuf = Buffers.newDirectFloatBuffer(p.uvs.length);
+                    p.texBuf.put(p.uvs).rewind();
+                }
+                p.idxBuf = Buffers.newDirectIntBuffer(Math.max(1, p.indices.length));
+                p.idxBuf.put(p.indices).rewind();
+            }
+            skinnedPrims = prims;
+        }
+
         int totalTris = 0, totalVerts = 0;
         for (Prim p : prims) { totalTris += p.indices.length/3; totalVerts += p.positions.length/3; }
         System.out.println("[GLBModel] " + glbPath + " : " + prims.size() + " prim(s), "
@@ -213,6 +260,97 @@ public final class GLBModel {
                 + rightpoint + "] Y[" + bottompoint + "," + toppoint + "] Z[" + farpoint + "," + nearpoint + "]"
                 + (skeleton != null ? ", " + skeleton.jointCount() + " os, " + clips.size() + " clip(s)" : ""));
     }
+
+    /**
+     * Dessine le modèle dans la pose {@code pose} (skinning CPU puis vertex arrays
+     * côté client, comme {@code TerrainMesh}) : mêmes états que la display list
+     * (cull BACK, éclairage double face, {@code GL_COLOR_MATERIAL}, texture
+     * modulée), même émission et même état final qu'{@link #opengldraw(GL2, float)}.
+     * À la pose de repos, image identique à la display list (matrices de skin
+     * identité). Sans squelette, revient à {@link #opengldraw(GL2, float)}.
+     * À appeler hors d'un {@code glBegin}.
+     */
+    public void drawSkinned(GL2 gl, float emissionScale, Pose pose) {
+        if (skinnedPrims == null || pose == null || pose.skeleton != skeleton) {
+            opengldraw(gl, emissionScale);
+            return;
+        }
+        long t0 = System.nanoTime();
+        pose.skinMatrices(skinGlobals, skinMats);
+        int nv = 0;
+        for (Prim p : skinnedPrims) {
+            int n = p.positions.length / 3;
+            if (p.joints != null && p.weights != null) {
+                Skinner.skin(skinMats, p.joints, p.weights, p.positions, p.normals,
+                        centerX, centerY, centerZ, p.skinPos, p.skinNrm, n);
+            } else {
+                System.arraycopy(p.positions, 0, p.skinPos, 0, p.positions.length);
+                if (p.normals != null) System.arraycopy(p.normals, 0, p.skinNrm, 0, p.normals.length);
+            }
+            p.posBuf.clear(); p.posBuf.put(p.skinPos).rewind();
+            if (p.nrmBuf != null) { p.nrmBuf.clear(); p.nrmBuf.put(p.skinNrm).rewind(); }
+            nv += n;
+        }
+        skinNanosTotal += System.nanoTime() - t0;
+        skinnedVerticesTotal += nv;
+
+        float e = emissionLevel * emissionScale;
+        if (e > 0f) {
+            float[] em = { e, e * 0.97f, e * 0.9f, 1f };
+            gl.glMaterialfv(GL2.GL_FRONT_AND_BACK, GL2.GL_EMISSION, em, 0);
+        }
+        gl.glCullFace(GL2.GL_BACK);
+        gl.glLightModeli(GL2.GL_LIGHT_MODEL_TWO_SIDE, 1);
+        gl.glEnable(GL2.GL_COLOR_MATERIAL);
+        gl.glTexEnvi(GL2.GL_TEXTURE_ENV, GL2.GL_TEXTURE_ENV_MODE, GL2.GL_MODULATE);
+        gl.glEnableClientState(GLPointerFunc.GL_VERTEX_ARRAY);
+        Prim last = null;
+        for (Prim p : skinnedPrims) {
+            if (p.indices.length == 0) continue;
+            if (p.texture != null) {
+                gl.glEnable(GL2.GL_TEXTURE_2D);
+                p.texture.bind(gl);
+                gl.glColor4f(1f, 1f, 1f, 1f);
+            } else {
+                gl.glDisable(GL2.GL_TEXTURE_2D);
+                gl.glColor4f(p.baseColor[0], p.baseColor[1], p.baseColor[2], p.baseColor[3]);
+            }
+            gl.glVertexPointer(3, GL.GL_FLOAT, 0, p.posBuf);
+            if (p.nrmBuf != null) {
+                gl.glEnableClientState(GLPointerFunc.GL_NORMAL_ARRAY);
+                gl.glNormalPointer(GL.GL_FLOAT, 0, p.nrmBuf);
+            }
+            if (p.texBuf != null) {
+                gl.glEnableClientState(GLPointerFunc.GL_TEXTURE_COORD_ARRAY);
+                gl.glTexCoordPointer(2, GL.GL_FLOAT, 0, p.texBuf);
+            }
+            gl.glDrawElements(GL.GL_TRIANGLES, p.indices.length, GL.GL_UNSIGNED_INT, p.idxBuf);
+            if (p.texBuf != null) gl.glDisableClientState(GLPointerFunc.GL_TEXTURE_COORD_ARRAY);
+            if (p.nrmBuf != null) gl.glDisableClientState(GLPointerFunc.GL_NORMAL_ARRAY);
+            last = p;
+        }
+        gl.glDisableClientState(GLPointerFunc.GL_VERTEX_ARRAY);
+        // Après un glDrawElements, la normale et l'UV courantes sont indéfinies ; la
+        // display list laissait celles du dernier sommet émis : on les repose.
+        if (last != null) {
+            int v = last.indices[last.indices.length - 1];
+            if (last.skinNrm != null) gl.glNormal3f(last.skinNrm[v*3], last.skinNrm[v*3+1], last.skinNrm[v*3+2]);
+            if (last.uvs != null) gl.glTexCoord2f(last.uvs[v*2], last.uvs[v*2+1]);
+        }
+
+        if (e > 0f) {
+            float[] noEm = { 0f, 0f, 0f, 1f };
+            gl.glMaterialfv(GL2.GL_FRONT_AND_BACK, GL2.GL_EMISSION, noEm, 0);
+        }
+        // Même état final que la display list suivie d'opengldraw.
+        gl.glDisable(GL2.GL_TEXTURE_2D);
+        gl.glLightModeli(GL2.GL_LIGHT_MODEL_TWO_SIDE, 0);
+        gl.glCullFace(GL2.GL_FRONT);
+        gl.glDisable(GL2.GL_COLOR_MATERIAL);
+    }
+
+    /** Vrai si {@link #drawSkinned} anime vraiment le modèle (squelette présent). */
+    public boolean isSkinned() { return skinnedPrims != null; }
 
     /** Squelette du modèle, null s'il n'est pas skinné. */
     public Skeleton getSkeleton() { return skeleton; }

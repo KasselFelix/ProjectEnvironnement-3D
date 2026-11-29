@@ -1482,6 +1482,49 @@ public class Agent extends UniqueDynamicObject{
 	 */
 	public void updateRenderPose(World myWorld, double now, boolean smooth,
 			float normalizeHeight, double maxTurnDegPerTick) {
+		updateRenderPose(myWorld, now, smooth, normalizeHeight, maxTurnDegPerTick, 0, false);
+	}
+
+	/**
+	 * Animation du squelette (rendu seul, jamais lue par l'IA) : créée au premier
+	 * rendu où {@link #animModel()} est chargé et porte un squelette avec les clips
+	 * voulus ; reste null sinon (humain, ours, mouton sans rig, tests sans GL).
+	 */
+	public graphics.AgentAnimator anim;
+	private boolean animResolved = false;
+	/** Vrai si la frame en cours dessine la pose animée (sinon la display list de repos). */
+	private boolean renderAnimated = false;
+
+	/** Modèle GLB de l'espèce, pour l'animation ; null si l'espèce n'en a pas. */
+	protected loader.GLBModel animModel() { return null; }
+
+	/** La frame en cours dessine {@link #anim} (interrupteur et squelette présents). */
+	public boolean renderAnimated() { return renderAnimated; }
+
+	/**
+	 * Comme {@link #updateRenderPose(World, double, boolean, float, double)}, puis
+	 * avance l'animation si {@code animate} : temps {@code Δnow / ticksPerSecond},
+	 * vitesse rendue de {@link #motion} (vitesse du dernier tour sans lissage).
+	 */
+	public void updateRenderPose(World myWorld, double now, boolean smooth,
+			float normalizeHeight, double maxTurnDegPerTick, double ticksPerSecond, boolean animate) {
+		computeRenderPose(myWorld, now, smooth, normalizeHeight, maxTurnDegPerTick);
+		renderAnimated = false;
+		if (!animate) return;
+		if (!animResolved) {
+			loader.GLBModel m = animModel();
+			if (m == null) return;   // modèle pas encore chargé : on réessaiera
+			anim = graphics.AgentAnimator.create(m.getSkeleton(), m.getClips(), agentId);
+			animResolved = true;
+		}
+		if (anim == null) return;
+		double speed = smooth ? motion.renderSpeed() : motion.lastStepSpeed(now);
+		anim.advance(now, ticksPerSecond, speed);
+		renderAnimated = true;
+	}
+
+	private void computeRenderPose(World myWorld, double now, boolean smooth,
+			float normalizeHeight, double maxTurnDegPerTick) {
 		int w = myWorld.getWidth(), h = myWorld.getHeight();
 		double[] u = getLastUnit();
 		renderPoseSet = true;
