@@ -2,15 +2,10 @@ package loader;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
-import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import javax.imageio.ImageIO;
 import javax.media.opengl.GL2;
@@ -25,7 +20,11 @@ import com.jogamp.opengl.util.texture.awt.AWTTextureIO;
  * ET meshes à couleurs plates exportés depuis Blender (baseColorFactor, ex.
  * l'arbre tronc+feuillage). Gère plusieurs primitives par mesh (glTF crée une
  * primitive par matériau), positions/normales/UV (UV optionnelles) et les
- * index U8/U16/U32. Pas d'animation ni de skinning.
+ * index U8/U16/U32. La lecture du fichier (squelette et clips compris) est
+ * dans {@link GLBData}, sans GL ; cette classe charge les textures et compile
+ * les display lists. Le squelette et les clips sont exposés
+ * ({@link #getSkeleton()}, {@link #getClips()}) ; la display list reste la pose
+ * de repos.
  *
  * <p>Pourquoi un loader maison plutôt que jglTF : pour rester sur les 8 jars
  * JOGL essentiels (cf. {@code CLAUDE.md} — jglTF ajouterait plusieurs MB de
@@ -66,7 +65,15 @@ public final class GLBModel {
         int[]   indices;
         float[] baseColor = { 1f, 1f, 1f, 1f }; // baseColorFactor (défaut blanc)
         Texture texture;     // baseColorTexture, ou null si couleur plate
+        int[]   joints;      // 4 os par sommet, null sans skin
+        float[] weights;     // 4 poids par sommet, null sans skin
     }
+
+    /** Squelette du modèle (null si non skinné) et ses clips (vides sinon). */
+    private final Skeleton skeleton;
+    private final List<AnimationClip> clips;
+    /** Décalage retiré aux positions par {@code centerit} (le skinning devra le retirer aussi). */
+    private float centerX, centerY, centerZ;
 
     public GLBModel(String glbPath, boolean centerit, GL2 gl) throws IOException {
         this(glbPath, centerit, gl, 0.0f, false);
@@ -94,81 +101,22 @@ public final class GLBModel {
     public GLBModel(String glbPath, boolean centerit, GL2 gl, float emissionLevel,
             boolean retainPrimsForTinting) throws IOException {
         this.emissionLevel = emissionLevel;
-        byte[] raw = readAll(glbPath);
-        ByteBuffer buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
-        int magic = buf.getInt();
-        if (magic != 0x46546C67) throw new IOException("GLB: magic invalide (0x" + Integer.toHexString(magic) + ")");
-        buf.getInt(); // version
-        buf.getInt(); // totalLen
-
-        int jsonLen = buf.getInt();
-        int jsonType = buf.getInt();
-        if (jsonType != 0x4E4F534A) throw new IOException("GLB: chunk 0 != JSON");
-        byte[] jsonBytes = new byte[jsonLen];
-        buf.get(jsonBytes);
-
-        int binLen = buf.getInt();
-        int binType = buf.getInt();
-        if (binType != 0x004E4942) throw new IOException("GLB: chunk 1 != BIN");
-        int binStart = buf.position();
-        // Les byteOffset glTF sont relatifs à la BIN chunk : on la copie dans un
-        // tableau dédié pour indexer à partir de 0.
-        byte[] bin = new byte[binLen];
-        System.arraycopy(raw, binStart, bin, 0, binLen);
-
-        @SuppressWarnings("unchecked")
-        Map<String,Object> root = (Map<String,Object>) MiniJson.parse(new String(jsonBytes, "UTF-8"));
-
-        List<Object> bufferViews = listOf(root, "bufferViews");
-        List<Object> accessors   = listOf(root, "accessors");
-        List<Object> meshes      = listOf(root, "meshes");
-        List<Object> materials   = listOf(root, "materials");
-        List<Object> textures    = listOf(root, "textures");
-        List<Object> images      = listOf(root, "images");
-
-        @SuppressWarnings("unchecked")
-        Map<String,Object> mesh = (Map<String,Object>) meshes.get(0);
-        @SuppressWarnings("unchecked")
-        List<Object> primitives = (List<Object>) mesh.get("primitives");
-
-        // Décodage de toutes les primitives.
+        // Lecture séparée du dessin (GLBData, sans GL) ; ici on ne fait que
+        // charger les textures et compiler les display lists.
+        GLBData data = GLBData.read(glbPath);
+        this.skeleton = data.skeleton;
+        this.clips = data.clips;
         List<Prim> prims = new ArrayList<Prim>();
-        for (Object po : primitives) {
-            @SuppressWarnings("unchecked")
-            Map<String,Object> prim = (Map<String,Object>) po;
-            @SuppressWarnings("unchecked")
-            Map<String,Object> attrs = (Map<String,Object>) prim.get("attributes");
-
+        for (GLBData.Primitive dp : data.primitives) {
             Prim p = new Prim();
-            int posAcc = ((Number) attrs.get("POSITION")).intValue();
-            int nrmAcc = attrs.containsKey("NORMAL")     ? ((Number) attrs.get("NORMAL")).intValue()     : -1;
-            int uvAcc  = attrs.containsKey("TEXCOORD_0") ? ((Number) attrs.get("TEXCOORD_0")).intValue() : -1;
-            int idxAcc = ((Number) prim.get("indices")).intValue();
-            int matIdx = prim.containsKey("material") ? ((Number) prim.get("material")).intValue() : -1;
-
-            p.positions = readVec3(accessors, bufferViews, bin, posAcc);
-            p.normals   = (nrmAcc >= 0) ? readVec3(accessors, bufferViews, bin, nrmAcc) : null;
-            p.uvs       = (uvAcc >= 0)  ? readVec2(accessors, bufferViews, bin, uvAcc)  : null;
-            p.indices   = readIndices(accessors, bufferViews, bin, idxAcc);
-
-            // Matériau : baseColorTexture (prioritaire) sinon baseColorFactor.
-            if (matIdx >= 0 && materials != null) {
-                @SuppressWarnings("unchecked")
-                Map<String,Object> mat = (Map<String,Object>) materials.get(matIdx);
-                @SuppressWarnings("unchecked")
-                Map<String,Object> pbr = (Map<String,Object>) mat.get("pbrMetallicRoughness");
-                if (pbr != null) {
-                    if (pbr.containsKey("baseColorFactor")) {
-                        @SuppressWarnings("unchecked")
-                        List<Object> bc = (List<Object>) pbr.get("baseColorFactor");
-                        for (int k = 0; k < 4 && k < bc.size(); k++)
-                            p.baseColor[k] = ((Number) bc.get(k)).floatValue();
-                    }
-                    if (pbr.containsKey("baseColorTexture")) {
-                        p.texture = loadTexture(pbr, textures, images, bufferViews, raw, binStart, gl);
-                    }
-                }
-            }
+            p.positions = dp.positions;
+            p.normals   = dp.normals;
+            p.uvs       = dp.uvs;
+            p.indices   = dp.indices;
+            System.arraycopy(dp.baseColor, 0, p.baseColor, 0, 4);
+            p.joints    = dp.joints;
+            p.weights   = dp.weights;
+            if (dp.textureImage != null) p.texture = loadTexture(dp.textureImage, gl);
             prims.add(p);
         }
 
@@ -191,6 +139,7 @@ public final class GLBModel {
                 for (int i = 0; i < p.positions.length; i += 3) {
                     p.positions[i] -= cx; p.positions[i+1] -= cy; p.positions[i+2] -= cz;
                 }
+            centerX = cx; centerY = cy; centerZ = cz;
             leftpoint -= cx; rightpoint -= cx;
             bottompoint -= cy; toppoint -= cy;
             farpoint -= cz; nearpoint -= cz;
@@ -261,7 +210,20 @@ public final class GLBModel {
         for (Prim p : prims) { totalTris += p.indices.length/3; totalVerts += p.positions.length/3; }
         System.out.println("[GLBModel] " + glbPath + " : " + prims.size() + " prim(s), "
                 + totalTris + " triangles, " + totalVerts + " vertices, bbox X[" + leftpoint + ","
-                + rightpoint + "] Y[" + bottompoint + "," + toppoint + "] Z[" + farpoint + "," + nearpoint + "]");
+                + rightpoint + "] Y[" + bottompoint + "," + toppoint + "] Z[" + farpoint + "," + nearpoint + "]"
+                + (skeleton != null ? ", " + skeleton.jointCount() + " os, " + clips.size() + " clip(s)" : ""));
+    }
+
+    /** Squelette du modèle, null s'il n'est pas skinné. */
+    public Skeleton getSkeleton() { return skeleton; }
+
+    /** Clips d'animation (liste vide sans squelette). */
+    public List<AnimationClip> getClips() { return clips; }
+
+    /** Clip nommé, ou null. */
+    public AnimationClip getClip(String name) {
+        for (AnimationClip c : clips) if (c.name.equals(name)) return c;
+        return null;
     }
 
     public void opengldraw(GL2 gl) {
@@ -424,114 +386,22 @@ public final class GLBModel {
 
     // === Helpers internes ===
 
-    /** Charge la baseColorTexture d'un bloc pbrMetallicRoughness en Texture JOGL. */
-    private static Texture loadTexture(Map<String,Object> pbr, List<Object> textures, List<Object> images,
-            List<Object> bufferViews, byte[] raw, int binStart, GL2 gl) {
-        try {
-            @SuppressWarnings("unchecked")
-            Map<String,Object> btex = (Map<String,Object>) pbr.get("baseColorTexture");
-            int texIdx = ((Number) btex.get("index")).intValue();
-            @SuppressWarnings("unchecked")
-            Map<String,Object> tex = (Map<String,Object>) textures.get(texIdx);
-            int imgIdx = ((Number) tex.get("source")).intValue();
-            @SuppressWarnings("unchecked")
-            Map<String,Object> img = (Map<String,Object>) images.get(imgIdx);
-            int imgBV = ((Number) img.get("bufferView")).intValue();
-            @SuppressWarnings("unchecked")
-            Map<String,Object> bv = (Map<String,Object>) bufferViews.get(imgBV);
-            int bvOffset = bv.containsKey("byteOffset") ? ((Number) bv.get("byteOffset")).intValue() : 0;
-            int bvLength = ((Number) bv.get("byteLength")).intValue();
-            byte[] png = new byte[bvLength];
-            System.arraycopy(raw, binStart + bvOffset, png, 0, bvLength);
-            try (InputStream is = new ByteArrayInputStream(png)) {
-                BufferedImage bi = ImageIO.read(is);
-                if (bi == null) return null;
-                Texture t = AWTTextureIO.newTexture(GLProfile.getDefault(), bi, true);
-                t.setTexParameteri(gl, GL2.GL_TEXTURE_MIN_FILTER, GL2.GL_LINEAR_MIPMAP_LINEAR);
-                t.setTexParameteri(gl, GL2.GL_TEXTURE_MAG_FILTER, GL2.GL_LINEAR);
-                t.setTexParameteri(gl, GL2.GL_TEXTURE_WRAP_S, GL2.GL_REPEAT);
-                t.setTexParameteri(gl, GL2.GL_TEXTURE_WRAP_T, GL2.GL_REPEAT);
-                System.out.println("[GLBModel] texture diffuse OK (id=" + t.getTextureObject(gl)
-                        + ", " + bi.getWidth() + "x" + bi.getHeight() + ")");
-                return t;
-            }
+    /** Charge une image embarquée (baseColorTexture) en Texture JOGL, null si illisible. */
+    private static Texture loadTexture(byte[] image, GL2 gl) {
+        try (InputStream is = new ByteArrayInputStream(image)) {
+            BufferedImage bi = ImageIO.read(is);
+            if (bi == null) return null;
+            Texture t = AWTTextureIO.newTexture(GLProfile.getDefault(), bi, true);
+            t.setTexParameteri(gl, GL2.GL_TEXTURE_MIN_FILTER, GL2.GL_LINEAR_MIPMAP_LINEAR);
+            t.setTexParameteri(gl, GL2.GL_TEXTURE_MAG_FILTER, GL2.GL_LINEAR);
+            t.setTexParameteri(gl, GL2.GL_TEXTURE_WRAP_S, GL2.GL_REPEAT);
+            t.setTexParameteri(gl, GL2.GL_TEXTURE_WRAP_T, GL2.GL_REPEAT);
+            System.out.println("[GLBModel] texture diffuse OK (id=" + t.getTextureObject(gl)
+                    + ", " + bi.getWidth() + "x" + bi.getHeight() + ")");
+            return t;
         } catch (Exception ex) {
             System.out.println("[GLBModel] échec chargement texture: " + ex.getMessage());
             return null;
         }
-    }
-
-    private static byte[] readAll(String path) throws IOException {
-        File f = new File(path);
-        byte[] out = new byte[(int) f.length()];
-        try (FileInputStream in = new FileInputStream(f)) {
-            int off = 0, n;
-            while (off < out.length && (n = in.read(out, off, out.length - off)) > 0) off += n;
-        }
-        return out;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<Object> listOf(Map<String,Object> root, String key) {
-        Object v = root.get(key);
-        return (v == null) ? null : (List<Object>) v;
-    }
-
-    /** Offset absolu dans le tableau BIN pour un accessor. */
-    private static int baseOf(List<Object> accessors, List<Object> bvs, int accIdx) {
-        @SuppressWarnings("unchecked")
-        Map<String,Object> acc = (Map<String,Object>) accessors.get(accIdx);
-        int bvIdx = ((Number) acc.get("bufferView")).intValue();
-        int accOffset = acc.containsKey("byteOffset") ? ((Number) acc.get("byteOffset")).intValue() : 0;
-        @SuppressWarnings("unchecked")
-        Map<String,Object> bv = (Map<String,Object>) bvs.get(bvIdx);
-        int bvOffset = bv.containsKey("byteOffset") ? ((Number) bv.get("byteOffset")).intValue() : 0;
-        return bvOffset + accOffset;
-    }
-
-    private static int countOf(List<Object> accessors, int accIdx) {
-        @SuppressWarnings("unchecked")
-        Map<String,Object> acc = (Map<String,Object>) accessors.get(accIdx);
-        return ((Number) acc.get("count")).intValue();
-    }
-
-    private static float[] readVec3(List<Object> accessors, List<Object> bvs, byte[] bin, int accIdx) {
-        int count = countOf(accessors, accIdx);
-        int base = baseOf(accessors, bvs, accIdx);
-        ByteBuffer view = ByteBuffer.wrap(bin, base, count * 12).order(ByteOrder.LITTLE_ENDIAN);
-        float[] out = new float[count * 3];
-        for (int i = 0; i < out.length; i++) out[i] = view.getFloat();
-        return out;
-    }
-
-    private static float[] readVec2(List<Object> accessors, List<Object> bvs, byte[] bin, int accIdx) {
-        int count = countOf(accessors, accIdx);
-        int base = baseOf(accessors, bvs, accIdx);
-        ByteBuffer view = ByteBuffer.wrap(bin, base, count * 8).order(ByteOrder.LITTLE_ENDIAN);
-        float[] out = new float[count * 2];
-        for (int i = 0; i < out.length; i++) out[i] = view.getFloat();
-        return out;
-    }
-
-    /** Index UNSIGNED_BYTE/SHORT/INT → int[]. */
-    private static int[] readIndices(List<Object> accessors, List<Object> bvs, byte[] bin, int accIdx) {
-        @SuppressWarnings("unchecked")
-        Map<String,Object> acc = (Map<String,Object>) accessors.get(accIdx);
-        int comp = ((Number) acc.get("componentType")).intValue();
-        int count = countOf(accessors, accIdx);
-        int base = baseOf(accessors, bvs, accIdx);
-        int[] out = new int[count];
-        if (comp == 5121) {
-            for (int i = 0; i < count; i++) out[i] = bin[base + i] & 0xFF;
-        } else if (comp == 5123) {
-            ByteBuffer v = ByteBuffer.wrap(bin, base, count * 2).order(ByteOrder.LITTLE_ENDIAN);
-            for (int i = 0; i < count; i++) out[i] = v.getShort() & 0xFFFF;
-        } else if (comp == 5125) {
-            ByteBuffer v = ByteBuffer.wrap(bin, base, count * 4).order(ByteOrder.LITTLE_ENDIAN);
-            for (int i = 0; i < count; i++) out[i] = v.getInt();
-        } else {
-            throw new IllegalStateException("GLB: componentType d'indices non géré: " + comp);
-        }
-        return out;
     }
 }
