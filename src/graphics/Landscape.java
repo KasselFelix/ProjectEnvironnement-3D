@@ -2202,15 +2202,128 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
          * Mesure de performance (mode {@code -Dautoshot=perf}) : bascule en vue 3D
          * avec la caméra par défaut, laisse tourner 15 s puis quitte. À combiner
          * avec {@code -Dprofile=true} pour le détail par passe dans la console.
+         * {@code -Dperf.follow=loup|mouton} suit en 3e personne l'animal de cette
+         * espèce qui a le plus de congénères à moins de 6 cases (meute ou troupeau
+         * dans le cadre) : mesure le coût des modèles vus de près.
          */
         private int perfFrames0;
+        private static final String PERF_FOLLOW = System.getProperty("perf.follow");
+        /** Espèce suivie en mode perf et décalage de chaque animal dans la spirale (null hors suivi). */
+        private java.util.List<? extends Agent> perfGroup;
+        private int[] perfOffsets;
+        /** Au-delà de cette distance (cases, tore) au suivi, un animal est ramené à son décalage. */
+        private static final int PERF_TETHER_CELLS = 7;
 
         private void runAutoshotPerf(long t) {
+            if (perfGroup != null) tetherPerfGroup();
             switch (autoshotStep) {
-                case 0: VIEW_FROM_ABOVE = false; autoshotStep = 1; break;
+                case 0:
+                    VIEW_FROM_ABOVE = false;
+                    if (PERF_FOLLOW != null) startPerfFollow();
+                    autoshotStep = 1;
+                    return;
                 case 1: if (t >= 3000) { perfFrames0 = renderFrames; autoshotStep = 2; } break; // 3 s de chauffe (JIT, chargement)
-                case 2: if (t >= 15000) { System.out.printf("[autoshot] perf : FPS moyen=%.1f%n", (renderFrames - perfFrames0) / 12.0); Runtime.getRuntime().halt(0); } break;
+                case 2:
+                    if (t >= 15000) {
+                        System.out.printf("[autoshot] perf : FPS moyen=%.1f%n", (renderFrames - perfFrames0) / 12.0);
+                        if (PERF_FOLLOW == null) Runtime.getRuntime().halt(0);
+                        shoot("perf-follow-" + PERF_FOLLOW.toLowerCase(java.util.Locale.ROOT));   // cadrage, après la mesure
+                        autoshotStep = 3;
+                    }
+                    break;
+                case 3: Runtime.getRuntime().halt(0); break;   // capture écrite à la fin du display() précédent
             }
+        }
+
+        /**
+         * Mode perf suivi : les agents naissent au hasard ({@code Math.random}, hors
+         * {@code -Dmap}), donc une meute ou un troupeau dans le cadre n'arrive presque
+         * jamais seul. Pour une mesure reproductible, toute l'espèce
+         * {@link #PERF_FOLLOW} est replacée en spirale (cases de terre) autour d'une
+         * case fixe de la carte, la terre la plus proche du centre entourée de terre,
+         * et la caméra suit le premier animal, regard plongeant (peu d'horizon).
+         * Quitte en erreur si l'espèce est inconnue ou absente.
+         */
+        private void startPerfFollow() {
+            java.util.List<? extends Agent> species;
+            if ("loup".equalsIgnoreCase(PERF_FOLLOW)) species = _myWorld.loups;
+            else if ("mouton".equalsIgnoreCase(PERF_FOLLOW)) species = _myWorld.moutons;
+            else { System.out.println("[autoshot] perf : perf.follow inconnu (" + PERF_FOLLOW + "), attendu loup|mouton"); Runtime.getRuntime().halt(1); return; }
+            if (species.isEmpty()) { System.out.println("[autoshot] perf : aucun " + PERF_FOLLOW + ", abandon"); Runtime.getRuntime().halt(1); return; }
+            int w = _myWorld.getWidth(), h = _myWorld.getHeight();
+            int[] anchor = perfAnchorCell(w, h);
+            // Spirale carrée, une case par animal (20 moutons tiennent dans 5 × 5 cases).
+            int placed = 0;
+            perfOffsets = new int[species.size() * 2];
+            for (int r = 0; placed < species.size() && r < Math.max(w, h); r++) {
+                for (int dx = -r; dx <= r && placed < species.size(); dx++) {
+                    for (int dy = -r; dy <= r && placed < species.size(); dy++) {
+                        if (Math.max(Math.abs(dx), Math.abs(dy)) != r) continue;   // anneau r seul
+                        int cx = Math.floorMod(anchor[0] + dx, w), cy = Math.floorMod(anchor[1] + dy, h);
+                        if (_myWorld.getCellHeight(cx, cy) < 0) continue;
+                        perfOffsets[placed * 2] = dx;
+                        perfOffsets[placed * 2 + 1] = dy;
+                        Agent b = species.get(placed++);
+                        b.x = cx;
+                        b.y = cy;   // MotionTrack.ensureCell remet le journal sur place au rendu
+                    }
+                }
+            }
+            perfGroup = species;
+            Agent a = species.get(0);
+            setSelectedAgent(a, 0);
+            cameraFollow = true;
+            orbitRadius = 30f;
+            orbitPitch = 60f;
+            System.out.println("[autoshot] perf : suit " + PERF_FOLLOW + " 0, " + placed + " "
+                    + PERF_FOLLOW + "(s) regroupés autour de (" + anchor[0] + "," + anchor[1] + ")");
+        }
+
+        /**
+         * Garde meute ou troupeau dans le cadre pendant la mesure (une errance les
+         * disperse de 20 cases en 15 s) : tout animal à plus de
+         * {@link #PERF_TETHER_CELLS} cases du suivi revient à son décalage de spirale
+         * autour de lui, si la case est de la terre. Les autres marchent librement.
+         */
+        private void tetherPerfGroup() {
+            Agent lead = selectedAgent;
+            if (lead == null) return;
+            int w = _myWorld.getWidth(), h = _myWorld.getHeight();
+            int n = Math.min(perfGroup.size(), perfOffsets.length / 2);
+            for (int i = 0; i < n; i++) {
+                Agent b = perfGroup.get(i);
+                if (b == lead) continue;
+                int dx = Math.abs(b.x - lead.x) % w; dx = Math.min(dx, w - dx);
+                int dy = Math.abs(b.y - lead.y) % h; dy = Math.min(dy, h - dy);
+                if (Math.max(dx, dy) <= PERF_TETHER_CELLS) continue;
+                int cx = Math.floorMod(lead.x + perfOffsets[i * 2], w), cy = Math.floorMod(lead.y + perfOffsets[i * 2 + 1], h);
+                if (_myWorld.getCellHeight(cx, cy) < 0) continue;
+                b.x = cx;
+                b.y = cy;
+            }
+        }
+
+        /** Case de terre la plus proche du centre de la carte dont le carré 9×9 est
+         *  tout en terre ; à défaut, le centre. Ne dépend que du relief ({@code -Dmap}). */
+        private int[] perfAnchorCell(int w, int h) {
+            int sx = w / 2, sy = h / 2;
+            for (int r = 0; r < Math.max(w, h) / 2; r++) {
+                for (int dx = -r; dx <= r; dx++) {
+                    for (int dy = -r; dy <= r; dy++) {
+                        if (Math.max(Math.abs(dx), Math.abs(dy)) != r) continue;
+                        int cx = Math.floorMod(sx + dx, w), cy = Math.floorMod(sy + dy, h);
+                        if (allLandAround(cx, cy, 4, w, h)) return new int[] { cx, cy };
+                    }
+                }
+            }
+            return new int[] { sx, sy };
+        }
+
+        private boolean allLandAround(int cx, int cy, int r, int w, int h) {
+            for (int dx = -r; dx <= r; dx++)
+                for (int dy = -r; dy <= r; dy++)
+                    if (_myWorld.getCellHeight(Math.floorMod(cx + dx, w), Math.floorMod(cy + dy, h)) < 0) return false;
+            return true;
         }
 
         private void runAutoshot3D(long t) {
