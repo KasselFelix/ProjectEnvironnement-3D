@@ -137,6 +137,9 @@ public final class ParamRegistry {
                 "2e ligne HUD : arbres brules, agents morts, lave emise"));
         defs.add(doubleDef("TEMPS", "Sensibilite souris", Visibility.INGAME_ONLY,
                 () -> (double) config.mouseLookSensitivity, v -> config.mouseLookSensitivity = (float) v, 0.02, 0.40, 0.02, "%.2f"));
+        defs.add(doubleDef("TEMPS", "Cadence max (Hz)", Visibility.INGAME_ONLY,
+                () -> config.animCadenceMaxHz, v -> config.animCadenceMaxHz = v, 0.0, 12.0, 0.5, "%.1f")
+                .withHelp("Plafond des foulees animees ; 0 = aucun (pattes sans glissement)"));
 
         // ───── VENT ────────────────────────────────────────────────────────
         // "Vent actif" — toggle Oui/Non (dec=false, inc=true, verbatim).

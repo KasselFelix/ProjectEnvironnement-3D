@@ -298,6 +298,27 @@ public final class MotionTrack {
         if (!(t1 > t0) || now < t0 || now > t1) return 0;
         return Math.hypot(xs[head] - xs[i1], ys[head] - ys[i1]) / (t1 - t0);
     }
+
+    /**
+     * Vitesse effective du dernier tour en mouvement du journal, en cases par tick :
+     * pour l'entrée la plus récente qui diffère de la précédente, pas (diagonale
+     * comprise) divisé par la durée de son tour. Les pénalités (altitude, eau, froid,
+     * vent) y sont, puisqu'elles allongent le tour. 0 si aucun des trois derniers tours
+     * n'a bougé. Ne dépend pas du temps rendu : un agent arrêté garde la vitesse de son
+     * dernier pas tant qu'il est au journal (l'allure du pas qui se finit).
+     */
+    public double lastMovingStepSpeed() {
+        if (head < 0) return 0;
+        for (int k = 0; k < SIZE - 1; k++) {
+            int i = (head + SIZE - k) % SIZE, p = (i + SIZE - 1) % SIZE;
+            long dx = xs[i] - xs[p], dy = ys[i] - ys[p];
+            if (dx == 0 && dy == 0) continue;
+            double dur = nextTicks[i] - ticks[i];
+            return (dur > 0) ? Math.hypot(dx, dy) / dur : 0;
+        }
+        return 0;
+    }
+
     /** Cap visuel, vecteur unitaire (même repère que {@code Agent.getLastUnit()}). */
     public double headingX() { return Math.cos(headingRad); }
     public double headingY() { return Math.sin(headingRad); }

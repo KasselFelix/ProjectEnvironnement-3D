@@ -39,6 +39,18 @@ public class Loup extends Agent {
 	protected GLBModel animModel() { return loupModel; }
 
 	/**
+	 * Rig du loup (lot 3 du chantier squelette et allures) : modèle de 1 case de long
+	 * à {@code displaySize} 1 (échelle 1,0), hanche à 0,36, foulées mesurées dans
+	 * Blender (pas 0,587, trot 0,928, galop 1,504, unités du modèle).
+	 */
+	public static final graphics.AgentAnimator.GaitRig RIG = new graphics.AgentAnimator.GaitRig(
+			1.0, 0.36, new String[] { "walk", "trot", "gallop" },
+			new double[] { 0.587, 0.928, 1.504 }, graphics.GaitSelector.QUADRUPED_THRESHOLDS);
+
+	@Override
+	protected graphics.AgentAnimator.GaitRig animRig() { return RIG; }
+
+	/**
 	 * Rend un loup via la display list GLB. À appeler HORS d'un glBegin.
 	 * Pattern identique à {@link Mouton#displayMoutonAt}. Scale ×2.0 (prédateur
 	 * plus imposant que le mouton à ×1.5).

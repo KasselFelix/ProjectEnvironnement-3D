@@ -15,7 +15,8 @@ class KeyBindingsTest {
         }
         assertEquals(GameAction.CAM_FWD,   b.actionFor(KeyEvent.VK_Z, false));
         assertEquals(GameAction.AGENT_FWD, b.actionFor(KeyEvent.VK_Z, true));
-        assertEquals(GameAction.VIEW_ABOVE, b.actionFor(KeyEvent.VK_V, true));
+        assertEquals(GameAction.VIEW_ABOVE, b.actionFor(KeyEvent.VK_V, false));
+        assertEquals(GameAction.PILOT_VIEW, b.actionFor(KeyEvent.VK_V, true), "v en pilotage : cycle des vues");
         assertEquals(GameAction.TOGGLE_MENU, b.actionFor(KeyEvent.VK_M, false));
         assertEquals(GameAction.TOGGLE_MENU, b.actionFor(KeyEvent.VK_M, true));
         assertNull(b.actionFor(KeyEvent.VK_J, false));
@@ -43,10 +44,10 @@ class KeyBindingsTest {
     @Test
     void shadowingInterContexteSansConflit() {
         KeyBindings b = new KeyBindings();
-        GameAction evicted = b.rebindPrimary(GameAction.TURN_CAM_LEFT, KeyEvent.VK_V);
+        GameAction evicted = b.rebindPrimary(GameAction.TURN_CAM_LEFT, KeyEvent.VK_O);
         assertNull(evicted);
-        assertEquals(GameAction.TURN_CAM_LEFT, b.actionFor(KeyEvent.VK_V, true),  "pilotage : shadowe");
-        assertEquals(GameAction.VIEW_ABOVE,    b.actionFor(KeyEvent.VK_V, false), "simulation : intacte");
+        assertEquals(GameAction.TURN_CAM_LEFT,  b.actionFor(KeyEvent.VK_O, true),  "pilotage : shadowe");
+        assertEquals(GameAction.TOGGLE_OBJECTS, b.actionFor(KeyEvent.VK_O, false), "simulation : intacte");
     }
 
     @Test

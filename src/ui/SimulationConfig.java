@@ -121,6 +121,12 @@ public class SimulationConfig {
      *  morts, lave émise). Désactivée par défaut — togglable dans PARAMS. */
     public boolean showDamageHud = false;
 
+    /** Plafond de cadence des foulées animées (loup, mouton), en cycles par seconde
+     *  de jeu ; 0 = aucun : la cadence suit vitesse / foulée, sans glissement des
+     *  pattes. Au-delà du plafond, les pattes glissent mais battent moins vite.
+     *  1,5 : jugé en jeu le 2026-11-30 (sans plafond, 3,8 à 7,3 Hz font dessin animé). */
+    public double animCadenceMaxHz = 1.5;
+
     // ───── Temps (refonte 2026-05 — cycle complet + ratio jour/nuit) ───────
     /** Fréquence cible de la simulation en Hz. Plage UI [10, 60] pas 5. */
     public int    simulationHz       = 20;

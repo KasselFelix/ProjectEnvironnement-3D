@@ -555,8 +555,26 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
         /** Vrai si on pilote un agent EN VUE 3D → caméra première personne placée
          *  à l'œil de l'agent (déplacement relatif au regard, façon Minecraft). */
         private boolean firstPersonControl() {
+        	return controllingAgent() && !VIEW_FROM_ABOVE && !pilotThirdPerson;
+        }
+
+        /** Pilotage en vue 3D, troisième personne : caméra en orbite derrière
+         *  l'agent, au même cap que la 1re personne (yaw = rotateX), donc mêmes
+         *  commandes (ZQSD relatifs au regard, A/E pour tourner). */
+        private boolean thirdPersonControl() {
+        	return controllingAgent() && !VIEW_FROM_ABOVE && pilotThirdPerson;
+        }
+
+        /** Pilotage en vue 3D, 1re ou 3e personne (cap caméra = rotateX). */
+        private boolean pilotCamera3D() {
         	return controllingAgent() && !VIEW_FROM_ABOVE;
         }
+
+        /** Vue du pilotage 3D : 3e personne si vrai (touche v en pilotage). Gardée
+         *  d'un pilotage à l'autre tant que la fenêtre vit. */
+        private boolean pilotThirdPerson = false;
+        /** Plongée de la caméra 3e personne du pilotage (degrés, glisser vertical). */
+        private float pilotOrbitPitch = 25.0f;
 
         /** Hauteur de l'œil (unités monde) au-dessus du sol de l'agent en 1ère personne. */
         private static final float FP_EYE_HEIGHT = 4.0f;
@@ -1195,10 +1213,11 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
         	double now = _myWorld.getIteration() - 1 + alpha;
         	float normalizeHeight = (float) heightBooster * heightFactor;
         	double hz = (config != null) ? config.simulationHz : 20;
+        	double cadenceCap = (config != null) ? config.animCadenceMaxHz : 0;
         	java.util.List<Agent> list = _myWorld.agents;
         	for (int i = 0; i < list.size(); i++) {
         		list.get(i).updateRenderPose(_myWorld, now, smooth, normalizeHeight,
-        				MotionTrack.DEFAULT_MAX_TURN_DEG_PER_TICK, hz, animate);
+        				MotionTrack.DEFAULT_MAX_TURN_DEG_PER_TICK, hz, animate, cadenceCap);
         	}
         }
 
@@ -2159,7 +2178,7 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
             double now = _myWorld.getIteration() - 1;   // alpha = 0
             double u = (next > tick) ? (now - tick) / (double) (next - tick) : 0.0;
             String anim = (a.anim != null && a.renderAnimated())
-                    ? String.format(java.util.Locale.ROOT, " marche=%.2f phase=%.3f", a.anim.walkWeight(), a.anim.walkPhase())
+                    ? " " + a.anim.describe()
                     : " anim=non";
             System.out.println(String.format(java.util.Locale.ROOT,
                     "[autoshot] %s : case=(%d,%d) pose=(%.3f,%.3f) tour=%.2f cap=%.1f°%s",
@@ -2756,6 +2775,22 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
                 	gl.glRotatef(rotateX,     0.0f, 1.0f, 0.0f);
                 	gl.glRotatef(-90.f,       1.0f, 0.0f, 0.0f);
                 	gl.glTranslatef(0.0f, 0.0f, -agentAltitudeWorld - FP_EYE_HEIGHT);
+                	gl.glEnable(GL2.GL_FOG);
+                }
+                else if ( thirdPersonControl() )
+                {
+                	// Pilotage 3e PERSONNE : orbite comme le suivi, mais au cap de la
+                	// 1re personne (rotateX) : la caméra reste derrière le regard, ZQSD
+                	// et A/E gardent le même sens. Plongée pilotOrbitPitch (glisser),
+                	// recul orbitRadius (molette), focale comme le suivi.
+                	float agentAltitudeWorld = selectedAgent.renderAltitude(_myWorld,
+                			(float) heightBooster * heightFactor);
+                	gl.glTranslatef(0.0f, 0.0f, -orbitRadius);
+                	gl.glRotatef(pilotOrbitPitch, 1.0f, 0.0f, 0.0f);
+                	gl.glRotatef(rotateX,         0.0f, 1.0f, 0.0f);
+                	gl.glRotatef(-90.f, 1.0f, 0.0f, 0.0f);
+                	float focalZ = Math.max(ORBIT_FOCAL_Z_MIN, orbitRadius * ORBIT_FOCAL_Z_RATIO);
+                	gl.glTranslatef(0.0f, 0.0f, -agentAltitudeWorld - focalZ);
                 	gl.glEnable(GL2.GL_FOG);
                 }
                 else if ( cameraFollow && selectedAgent != null )
@@ -3586,14 +3621,13 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 			// donc sur le fait qu'un drag GAUCHE en cours arme draggingLeft : tout
 			// mouseDragged reçu SANS draggingLeft est forcément un autre bouton.
 			if (!draggingLeft) {
-				// En pilotage manuel, le drag gauche tourne déjà la caméra ; on
-				// laisse le bouton droit tranquille (pas de pan qui casserait le
-				// recadrage). controllingAgent() couvre ce cas.
-				if (controllingAgent()) { draggingRight = false; return; }
+				// 1re personne : aucun pan (sortirait de la vue de l'agent).
+				if (firstPersonControl()) { draggingRight = false; return; }
 				// 3D + suivi : le drag droit CASSE le suivi puis pan (intention
-				// documentée), au lieu d'être un no-op.
+				// documentée), au lieu d'être un no-op. En pilotage aussi (3e personne,
+				// vue de dessus) : l'agent reste piloté, t recentre la caméra sur lui.
 				boolean follow3D = !VIEW_FROM_ABOVE && cameraFollow && selectedAgent != null;
-				if (follow3D) cameraFollow = false;
+				if (follow3D || controllingAgent()) detachCameraForPan();
 				if (!draggingRight) {        // début du drag droit : arme + référence
 					draggingRight = true;
 					lastDragX = mouse.getX();
@@ -3644,10 +3678,11 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 
 			// Ctrl + glisser gauche = pan, dans toutes les vues : au pavé tactile, deux
 			// doigts enfoncés donnent un clic droit instantané puis un défilement, jamais
-			// de glisser droit. Comme le drag droit, il quitte le suivi en 3D ; sans
-			// effet en pilotage (le glisser y tourne la caméra).
-			if (mouse.isControlDown() && !controllingAgent()) {
-				if (follow3D) cameraFollow = false;
+			// de glisser droit. Comme le drag droit, il quitte le suivi en 3D et en
+			// pilotage (sans Ctrl, le glisser y tourne la caméra), sauf en 1re personne
+			// où aucun glisser ne déplace la carte (il ne fait que tourner le regard).
+			if (mouse.isControlDown() && !firstPersonControl()) {
+				if (follow3D || controllingAgent()) detachCameraForPan();
 				panFromDrag(dx, dy);
 				return;
 			}
@@ -3659,6 +3694,11 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 				// modifiait orbitYaw/orbitPitch (ignorés en FP) → drag sans effet.
 				rotateX    += dx * ROT_SENSITIVITY;
 				cameraPitch = Math.max(-80f, Math.min(80f, cameraPitch + dy * ROT_SENSITIVITY));
+			} else if (thirdPersonControl()) {
+				// Pilotage 3e personne : le glisser tourne le cap (rotateX, celui des
+				// commandes) et la plongée de l'orbite.
+				rotateX         += dx * ORBIT_SENSITIVITY;
+				pilotOrbitPitch  = Math.max(5f, Math.min(85f, pilotOrbitPitch + dy * ORBIT_SENSITIVITY));
 			} else if (follow3D) {
 				// Orbit caméra autour de l'agent suivi (style Blender).
 				orbitYaw   += dx * ORBIT_SENSITIVITY;
@@ -3668,7 +3708,9 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 				// fractionnaire pour que les petits déplacements lents comptent
 				// (movingX/Y sont des cellules entières ; sans accumulateur, un drag
 				// lent arrondirait à 0 et ne bougerait pas). Souris gauche → +X
-				// (droite), souris bas → +Y (avance).
+				// (droite), souris bas → +Y (avance). En pilotage, quitte le suivi
+				// (sinon le recentrage de la frame annule le pan) ; t le reprend.
+				if (controllingAgent()) cameraFollow = false;
 				queuePan(-dx * PAN_SENSITIVITY, dy * PAN_SENSITIVITY);
 			} else {
 				// 3D libre : rotation FPS yaw + pitch.
@@ -3684,6 +3726,12 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 		 * applyPendingPan sur le thread de rendu (pas de modification en pleine
 		 * frame, pas d'arrondi). Partagé par le drag droit et Ctrl + drag gauche.
 		 */
+		/** Quitte le suivi avant un pan à la souris (jamais en pilotage 1re personne,
+		 *  où le pan est coupé). */
+		private void detachCameraForPan() {
+			cameraFollow = false;
+		}
+
 		private void panFromDrag(int rdx, int rdy) {
 			float moveX, moveY;
 			if (VIEW_FROM_ABOVE) {
@@ -3741,7 +3789,7 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 		 *  remplace le mouse-look (curseur non verrouillable sur WSLg). Tourne le
 		 *  yaw (rotateX) tant qu'une touche est tenue. */
 		private void applyKeyboardTurn(double dt) {
-			if (!firstPersonControl()) return;
+			if (!pilotCamera3D()) return;
 			int dir = (inputHandler.isHeld(input.GameAction.TURN_CAM_RIGHT) ? 1 : 0)
 					- (inputHandler.isHeld(input.GameAction.TURN_CAM_LEFT) ? 1 : 0);
 			if (dir != 0) rotateX += dir * KEY_TURN_DEG_PER_SEC * (float) dt;
@@ -3902,7 +3950,8 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 				return;
 			}
 
-			boolean follow3D = !VIEW_FROM_ABOVE && cameraFollow && selectedAgent != null;
+			// Pilotage 3D : la caméra 3e personne recule par orbitRadius, suivi ou non.
+			boolean follow3D = (!VIEW_FROM_ABOVE && cameraFollow && selectedAgent != null) || pilotCamera3D();
 			if (VIEW_FROM_ABOVE) {
 				// Vue de dessus : la molette change SON PROPRE zoom (topDownViewCells),
 				// SANS toucher à la distance de vue 3D (config.viewDistanceCells).
@@ -4331,6 +4380,19 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 						);
 				break;
 			case JUMP: break;   // reserve : mecanique de saut a venir
+			case PILOT_RECENTER:
+				cameraFollow = true;
+				break;
+			case PILOT_VIEW:
+				// 1re personne → 3e personne → vue de dessus → 1re personne.
+				cameraFollow = true;   // changer de vue recentre aussi sur l'agent (après un pan)
+				if (VIEW_FROM_ABOVE) { VIEW_FROM_ABOVE = false; pilotThirdPerson = false; }
+				else if (!pilotThirdPerson) pilotThirdPerson = true;
+				else { VIEW_FROM_ABOVE = true; pilotThirdPerson = false; }
+				hotbarToast = VIEW_FROM_ABOVE ? "Vue de dessus"
+						: pilotThirdPerson ? "Vue 3e personne" : "Vue 1re personne";
+				hotbarToastUntilMs = System.currentTimeMillis() + 900;
+				break;
 			case HOTBAR_1: case HOTBAR_2: case HOTBAR_3: case HOTBAR_4: case HOTBAR_5:
 			case HOTBAR_6: case HOTBAR_7: case HOTBAR_8: case HOTBAR_9:
 				triggerHotbarSlot(a.ordinal() - input.GameAction.HOTBAR_1.ordinal());

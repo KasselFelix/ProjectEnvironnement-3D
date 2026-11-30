@@ -1482,7 +1482,7 @@ public class Agent extends UniqueDynamicObject{
 	 */
 	public void updateRenderPose(World myWorld, double now, boolean smooth,
 			float normalizeHeight, double maxTurnDegPerTick) {
-		updateRenderPose(myWorld, now, smooth, normalizeHeight, maxTurnDegPerTick, 0, false);
+		updateRenderPose(myWorld, now, smooth, normalizeHeight, maxTurnDegPerTick, 0, false, 0);
 	}
 
 	/**
@@ -1498,28 +1498,34 @@ public class Agent extends UniqueDynamicObject{
 	/** Modèle GLB de l'espèce, pour l'animation ; null si l'espèce n'en a pas. */
 	protected loader.GLBModel animModel() { return null; }
 
+	/** Table du rig de l'espèce (clips de locomotion, foulées, hanche) ; null sans animation. */
+	protected graphics.AgentAnimator.GaitRig animRig() { return null; }
+
 	/** La frame en cours dessine {@link #anim} (interrupteur et squelette présents). */
 	public boolean renderAnimated() { return renderAnimated; }
 
 	/**
 	 * Comme {@link #updateRenderPose(World, double, boolean, float, double)}, puis
-	 * avance l'animation si {@code animate} : temps {@code Δnow / ticksPerSecond},
-	 * vitesse rendue de {@link #motion} (vitesse du dernier tour sans lissage).
+	 * avance l'animation si {@code animate} : temps {@code Δnow / ticksPerSecond} ;
+	 * idle et cadence sur la vitesse rendue de {@link #motion} (vitesse du dernier
+	 * tour sans lissage), allure sur la vitesse effective du dernier tour en mouvement.
+	 * @param cadenceCapHz plafond de cadence des foulées, 0 = aucun
 	 */
 	public void updateRenderPose(World myWorld, double now, boolean smooth,
-			float normalizeHeight, double maxTurnDegPerTick, double ticksPerSecond, boolean animate) {
+			float normalizeHeight, double maxTurnDegPerTick, double ticksPerSecond, boolean animate,
+			double cadenceCapHz) {
 		computeRenderPose(myWorld, now, smooth, normalizeHeight, maxTurnDegPerTick);
 		renderAnimated = false;
 		if (!animate) return;
 		if (!animResolved) {
 			loader.GLBModel m = animModel();
 			if (m == null) return;   // modèle pas encore chargé : on réessaiera
-			anim = graphics.AgentAnimator.create(m.getSkeleton(), m.getClips(), agentId);
+			anim = graphics.AgentAnimator.create(m.getSkeleton(), m.getClips(), animRig(), agentId);
 			animResolved = true;
 		}
 		if (anim == null) return;
 		double speed = smooth ? motion.renderSpeed() : motion.lastStepSpeed(now);
-		anim.advance(now, ticksPerSecond, speed);
+		anim.advance(now, ticksPerSecond, speed, motion.lastMovingStepSpeed(), displaySize(), cadenceCapHz);
 		renderAnimated = true;
 	}
 

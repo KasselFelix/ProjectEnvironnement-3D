@@ -51,5 +51,28 @@ class MotionTrackSpeedTest {
         MotionTrack t = new MotionTrack();
         assertEquals(0.0, t.renderSpeed());
         assertEquals(0.0, t.lastStepSpeed(3));
+        assertEquals(0.0, t.lastMovingStepSpeed());
+    }
+
+    @Test
+    void dernierTourEnMouvement_survitALArret() {
+        MotionTrack t = new MotionTrack();
+        long tick = 0;
+        t.record(5, 5, tick, tick + 2, W, H);
+        // Deux pas de galop (2 ticks), puis un pas ralenti (4 ticks, pente).
+        tick += 2; t.record(6, 5, tick, tick + 2, W, H);
+        assertEquals(0.5, t.lastMovingStepSpeed(), 1e-12);
+        tick += 2; t.record(7, 5, tick, tick + 4, W, H);
+        assertEquals(0.25, t.lastMovingStepSpeed(), 1e-12, "pénalité comprise : le tour s'allonge");
+        // Arrêt : deux tours immobiles, la vitesse du dernier pas reste lisible.
+        tick += 4; t.record(7, 5, tick, tick + 9, W, H);
+        tick += 9; t.record(7, 5, tick, tick + 9, W, H);
+        assertEquals(0.25, t.lastMovingStepSpeed(), 1e-12);
+        // Trois tours immobiles : plus aucun pas au journal.
+        tick += 9; t.record(7, 5, tick, tick + 9, W, H);
+        assertEquals(0.0, t.lastMovingStepSpeed(), 1e-12);
+        // Diagonale : √2 case par tour.
+        tick += 9; t.record(8, 6, tick, tick + 3, W, H);
+        assertEquals(Math.sqrt(2) / 3, t.lastMovingStepSpeed(), 1e-12);
     }
 }
