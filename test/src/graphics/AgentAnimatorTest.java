@@ -227,5 +227,36 @@ class AgentAnimatorTest {
         assertNotEquals(a.idlePhase(), b.idlePhase(), 1e-3);
     }
 
+    /** Cache de poses : clip seul en idle et en allure posée, aucun pendant un fondu. */
+    @Test
+    void clipPur_idleEtAllurePosee_aucunPendantUnFondu() {
+        AgentAnimator a = neuf(5);
+        avance(a, 0, 0);
+        assertEquals("idle", a.pureClip().name);
+        assertEquals(a.idlePhase(), a.purePhase(), 0);
+        avance(a, 1, PAS);                         // fondu idle → walk
+        assertNull(a.pureClip());
+        for (int t = 2; t <= 5; t++) avance(a, t, PAS);
+        assertEquals("walk", a.pureClip().name);
+        assertEquals(a.locoPhase(), a.purePhase(), 0);
+        // La pose de la frame est bien celle du clip seul à cette phase.
+        loader.Pose p = new loader.Pose(loup.skeleton);
+        p.sample(a.pureClip(), a.purePhase());
+        assertArrayEquals(p.r, a.pose().r, 0f);
+        assertArrayEquals(p.t, a.pose().t, 0f);
+        avance(a, 6, TROT);                        // fondu walk → trot
+        assertNull(a.pureClip());
+        for (int t = 7; t <= 12; t++) avance(a, t, TROT);
+        assertEquals("trot", a.pureClip().name);
+    }
+
+    @Test
+    void phasesACuire_idleALaSecondeEtLocomotionAuCycle() {
+        java.util.Map<String, Integer> m = AgentAnimator.cachePhases(Loup.RIG, idleDur);
+        assertEquals(java.util.List.of("idle", "walk", "trot", "gallop"), new java.util.ArrayList<>(m.keySet()));
+        assertEquals((int) Math.ceil(idleDur * AgentAnimator.IDLE_CACHE_POSES_PER_SEC), m.get("idle"));
+        assertEquals(AgentAnimator.LOCO_CACHE_PHASES, m.get("gallop"));
+    }
+
     private static double frac(double v) { return v - Math.floor(v); }
 }

@@ -37,6 +37,12 @@ import loader.Skeleton;
  * {@code n}) est borné à une seconde. Phases initiales tirées de l'identifiant de
  * l'agent, pour que deux loups ne battent pas à l'unisson.
  *
+ * <p><b>Cache de poses.</b> Quand la pose joue un clip seul (idle seul, ou une allure
+ * posée à plein poids), {@link #pureClip()} et {@link #purePhase()} le disent : le
+ * dessin rejoue alors la phase cuite la plus proche ({@code GLBModel.drawAnimated}) ;
+ * pendant un fondu, {@link #pureClip()} est null et la pose est skinnée. Phases cuites
+ * par clip : {@link #cachePhases}.
+ *
  * <p>Sans OpenGL : testable sur les vrais GLB par {@code GLBData}.
  */
 public final class AgentAnimator {
@@ -45,6 +51,13 @@ public final class AgentAnimator {
     public static final float FADE_SEC = 0.25f;
     /** Au-dessus de cette vitesse rendue (cases par tick), l'agent est en locomotion. */
     public static final double MOVING_CELLS_PER_TICK = 0.01;
+    /**
+     * Phases cuites par cycle d'un clip de locomotion : sa durée de lecture suit la
+     * vitesse ; au plafond de cadence par défaut (1,5 Hz), 48 poses par seconde.
+     */
+    public static final int LOCO_CACHE_PHASES = 32;
+    /** Poses cuites par seconde de jeu pour idle, joué à sa durée native. */
+    public static final double IDLE_CACHE_POSES_PER_SEC = 24;
     /** Pas de temps maximal d'une frame, en secondes. */
     private static final double MAX_DT_SEC = 1.0;
 
@@ -75,6 +88,9 @@ public final class AgentAnimator {
     private int gaitFrom = 0, gaitTo = 0;
     private float gaitFade = 1f;
     private double cadenceHz = 0;
+    // Clip joué seul par la pose de la frame (null pendant un fondu) et sa phase.
+    private AnimationClip pureClip;
+    private double purePhase;
     private double lastNow = Double.NaN;
 
     private AgentAnimator(Skeleton skeleton, AnimationClip idle, AnimationClip[] loco, GaitRig rig, int seed) {
@@ -93,6 +109,21 @@ public final class AgentAnimator {
         this.idlePhase = frac(seed * g);
         this.locoPhase = frac(seed * g + 0.5);
         pose.sample(idle, idlePhase);
+        pureClip = idle;
+        purePhase = idlePhase;
+    }
+
+    /**
+     * Phases à cuire par clip pour ce rig ({@code GLBModel.bakePoseCache}) : idle à
+     * {@link #IDLE_CACHE_POSES_PER_SEC} poses par seconde de sa durée, chaque clip de
+     * locomotion à {@link #LOCO_CACHE_PHASES} par cycle.
+     * @param idleDurationSec durée native d'idle (secondes), 0 si inconnue
+     */
+    public static java.util.Map<String, Integer> cachePhases(GaitRig rig, double idleDurationSec) {
+        java.util.Map<String, Integer> m = new java.util.LinkedHashMap<String, Integer>();
+        m.put("idle", Math.max(LOCO_CACHE_PHASES, (int) Math.ceil(idleDurationSec * IDLE_CACHE_POSES_PER_SEC)));
+        for (String c : rig.clips()) m.put(c, LOCO_CACHE_PHASES);
+        return m;
     }
 
     /**
@@ -177,13 +208,17 @@ public final class AgentAnimator {
         locoPhase = frac(locoPhase + dt * cadenceHz);
 
         // Pose : locomotion (mélange d'allures), puis mélange avec idle.
+        pureClip = null;
         if (locoWeight <= 0f) {
             pose.sample(idle, idlePhase);
+            pureClip = idle;
+            purePhase = idlePhase;
             return;
         }
         Pose locoPose = (locoWeight >= 1f) ? pose : poseLoco;
         if (gaitFade >= 1f || gaitFrom == gaitTo) {
             locoPose.sample(loco[gaitTo], locoPhase);
+            if (locoPose == pose) { pureClip = loco[gaitTo]; purePhase = locoPhase; }
         } else {
             poseA.sample(loco[gaitFrom], locoPhase);
             poseB.sample(loco[gaitTo], locoPhase);
@@ -197,6 +232,14 @@ public final class AgentAnimator {
 
     /** Pose de la frame (calculée par {@link #advance}). */
     public Pose pose() { return pose; }
+
+    /**
+     * Clip que la pose de la frame joue seul (idle, ou une allure à plein poids hors
+     * fondu), null pendant un fondu : le dessin peut alors rejouer une pose cuite.
+     */
+    public AnimationClip pureClip() { return pureClip; }
+    /** Phase de {@link #pureClip()} dans [0, 1) (sans objet s'il est null). */
+    public double purePhase() { return purePhase; }
 
     /** Poids de la locomotion dans la pose, de 0 (idle) à 1. */
     public float locoWeight() { return locoWeight; }

@@ -8,6 +8,8 @@ import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 import javax.imageio.ImageIO;
 import javax.media.opengl.GL;
@@ -89,6 +91,19 @@ public final class GLBModel {
     // Compteurs cumulés du skinning (tous modèles, thread de rendu) : sommets
     // skinnés et nanosecondes de calcul CPU (matrices et sommets, hors GL).
     private static long skinnedVerticesTotal = 0, skinNanosTotal = 0;
+
+    // Sommets dessinés depuis le cache de poses (aucun skinning), tous modèles.
+    private static long cachedVerticesTotal = 0;
+    private static boolean poseCacheEnabled = true;
+
+    /** Sommets dessinés depuis le cache de poses depuis le lancement (tous modèles). */
+    public static long cachedVerticesTotal() { return cachedVerticesTotal; }
+
+    /** Cache de poses ({@link #bakePoseCache}) : plan et première display list de chaque clip. */
+    private PoseCache poseCache = null;
+    private int[] poseListBase = null;
+    /** Sommets du modèle skinné (toutes primitives). */
+    private int skinnedVertexCount = 0;
 
     /** Sommets skinnés depuis le lancement (tous modèles). */
     public static long skinnedVerticesTotal() { return skinnedVerticesTotal; }
@@ -249,6 +264,7 @@ public final class GLBModel {
                 }
                 p.idxBuf = Buffers.newDirectIntBuffer(Math.max(1, p.indices.length));
                 p.idxBuf.put(p.indices).rewind();
+                skinnedVertexCount += nv;
             }
             skinnedPrims = prims;
         }
@@ -276,6 +292,95 @@ public final class GLBModel {
             return;
         }
         long t0 = System.nanoTime();
+        int nv = skinInto(pose);
+        skinNanosTotal += System.nanoTime() - t0;
+        skinnedVerticesTotal += nv;
+
+        float e = beginAnimated(gl, emissionScale);
+        emitSkinnedArrays(gl);
+        endAnimated(gl, e);
+    }
+
+    /**
+     * Dessine le modèle dans la pose de la frame : si elle joue un clip seul
+     * ({@code clip} non null, hors fondu) et que ce clip est cuit
+     * ({@link #bakePoseCache}), rejoue la phase cuite la plus proche de
+     * {@code phase} (aucun skinning) ; sinon {@link #drawSkinned}. Mêmes états et
+     * même état final dans les deux cas.
+     * @param clip  clip joué seul par la pose, ou null pendant un fondu
+     * @param phase phase de ce clip dans [0, 1)
+     */
+    public void drawAnimated(GL2 gl, float emissionScale, Pose pose, AnimationClip clip, double phase) {
+        int i = (poseCacheEnabled && poseCache != null && pose != null && pose.skeleton == skeleton)
+                ? poseCache.indexOf(clip) : -1;
+        if (i < 0) {
+            drawSkinned(gl, emissionScale, pose);
+            return;
+        }
+        int k = PoseCache.frameIndex(phase, poseCache.phases(i));
+        float e = beginAnimated(gl, emissionScale);
+        gl.glCallList(poseListBase[i] + k);
+        endAnimated(gl, e);
+        cachedVerticesTotal += skinnedVertexCount;
+    }
+
+    /**
+     * Cuit le cache de poses : pour chaque clip nommé dans {@code phasesByClip},
+     * autant de display lists que de phases, chacune la géométrie skinnée de
+     * {@link #drawSkinned} à la phase {@code k / n} (mêmes tableaux, même ordre, même
+     * normale et UV finales). Sans squelette, ne fait rien. Une seule fois par modèle.
+     */
+    public void bakePoseCache(GL2 gl, Map<String, Integer> phasesByClip) {
+        if (skinnedPrims == null || poseCache != null) return;
+        long t0 = System.nanoTime();
+        int vram0 = availableVramKb(gl);
+        PoseCache pc = new PoseCache(clips, phasesByClip);
+        int[] bases = new int[pc.clipCount()];
+        Pose pose = new Pose(skeleton);
+        StringBuilder detail = new StringBuilder();
+        for (int i = 0; i < pc.clipCount(); i++) {
+            int n = pc.phases(i);
+            bases[i] = gl.glGenLists(n);
+            for (int k = 0; k < n; k++) {
+                pc.pose(i, k, pose);
+                skinInto(pose);
+                // Les états client (glEnableClientState, pointeurs) s'exécutent tout de
+                // suite pendant la compilation ; glDrawElements est compilé, tableaux lus.
+                gl.glNewList(bases[i] + k, GL2.GL_COMPILE);
+                emitSkinnedArrays(gl);
+                gl.glEndList();
+            }
+            detail.append(i == 0 ? "" : ", ").append(pc.clip(i).name).append(' ').append(n);
+        }
+        poseCache = pc;
+        poseListBase = bases;
+        int vram1 = availableVramKb(gl);
+        System.out.printf(Locale.ROOT, "[GLBModel] cache de poses : %d pose(s) (%s), %.0f ms%s%n",
+                pc.poseCount(), detail, (System.nanoTime() - t0) / 1e6,
+                (vram0 > 0 && vram1 > 0)
+                        ? String.format(Locale.ROOT, ", mémoire vidéo %+.1f Mo", (vram0 - vram1) / 1024.0) : "");
+    }
+
+    /** Cache de poses cuit, null sinon. */
+    public PoseCache getPoseCache() { return poseCache; }
+
+    /** Interrupteur global du cache ({@code -Dagents.poseCache=false} : skinning à chaque frame). */
+    public static void setPoseCacheEnabled(boolean on) { poseCacheEnabled = on; }
+
+    /** Mémoire vidéo libre en Ko (extension NVX), 0 si inconnue. */
+    private static int availableVramKb(GL2 gl) {
+        try {
+            if (!gl.isExtensionAvailable("GL_NVX_gpu_memory_info")) return 0;
+            int[] v = new int[1];
+            gl.glGetIntegerv(0x9049, v, 0);   // GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX
+            return v[0];
+        } catch (RuntimeException ex) {
+            return 0;
+        }
+    }
+
+    /** Skinning CPU de {@code pose} dans les tampons des primitives ; renvoie le nombre de sommets. */
+    private int skinInto(Pose pose) {
         pose.skinMatrices(skinGlobals, skinMats);
         int nv = 0;
         for (Prim p : skinnedPrims) {
@@ -291,9 +396,11 @@ public final class GLBModel {
             if (p.nrmBuf != null) { p.nrmBuf.clear(); p.nrmBuf.put(p.skinNrm).rewind(); }
             nv += n;
         }
-        skinNanosTotal += System.nanoTime() - t0;
-        skinnedVerticesTotal += nv;
+        return nv;
+    }
 
+    /** États du dessin animé (ceux de la display list de repos) ; renvoie l'émission posée. */
+    private float beginAnimated(GL2 gl, float emissionScale) {
         float e = emissionLevel * emissionScale;
         if (e > 0f) {
             float[] em = { e, e * 0.97f, e * 0.9f, 1f };
@@ -303,6 +410,15 @@ public final class GLBModel {
         gl.glLightModeli(GL2.GL_LIGHT_MODEL_TWO_SIDE, 1);
         gl.glEnable(GL2.GL_COLOR_MATERIAL);
         gl.glTexEnvi(GL2.GL_TEXTURE_ENV, GL2.GL_TEXTURE_ENV_MODE, GL2.GL_MODULATE);
+        return e;
+    }
+
+    /**
+     * Géométrie skinnée en cours (tampons de {@link #skinInto}) : par primitive,
+     * texture ou couleur, vertex arrays côté client et {@code glDrawElements}, puis
+     * normale et UV du dernier sommet, comme la display list.
+     */
+    private void emitSkinnedArrays(GL2 gl) {
         gl.glEnableClientState(GLPointerFunc.GL_VERTEX_ARRAY);
         Prim last = null;
         for (Prim p : skinnedPrims) {
@@ -337,12 +453,14 @@ public final class GLBModel {
             if (last.skinNrm != null) gl.glNormal3f(last.skinNrm[v*3], last.skinNrm[v*3+1], last.skinNrm[v*3+2]);
             if (last.uvs != null) gl.glTexCoord2f(last.uvs[v*2], last.uvs[v*2+1]);
         }
+    }
 
+    /** Même état final que la display list suivie d'{@link #opengldraw(GL2, float)}. */
+    private static void endAnimated(GL2 gl, float e) {
         if (e > 0f) {
             float[] noEm = { 0f, 0f, 0f, 1f };
             gl.glMaterialfv(GL2.GL_FRONT_AND_BACK, GL2.GL_EMISSION, noEm, 0);
         }
-        // Même état final que la display list suivie d'opengldraw.
         gl.glDisable(GL2.GL_TEXTURE_2D);
         gl.glLightModeli(GL2.GL_LIGHT_MODEL_TWO_SIDE, 0);
         gl.glCullFace(GL2.GL_FRONT);

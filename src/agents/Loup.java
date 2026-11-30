@@ -21,6 +21,10 @@ public class Loup extends Agent {
 	public static void initModel(GL2 gl) {
 		try {
 			loupModel = new GLBModel("models/Loup_chibi.glb", false, gl, 0.32f, true); // true = retenir prims pour carcasse tintee
+			// Cache de poses : idle et allures cuites en display lists (skinning
+			// direct pendant les fondus seulement).
+			loader.AnimationClip idle = loupModel.getClip("idle");
+			loupModel.bakePoseCache(gl, graphics.AgentAnimator.cachePhases(RIG, idle != null ? idle.duration : 0));
 		} catch (Exception e) {
 			System.out.println("[Loup] erreur chargement GLB: " + e.getMessage());
 			e.printStackTrace();
@@ -88,7 +92,7 @@ public class Loup extends Agent {
 		gl.glRotatef(angleZdeg, 0f, 0f, 1f);
 		l.applyRenderTilt(gl);   // pente : tangage et roulis (0 à plat, dans l'eau, anim=false)
 		gl.glScalef(scale, scale, scale);
-		if (l.renderAnimated()) loupModel.drawSkinned(gl, dayFactor, l.anim.pose());
+		if (l.renderAnimated()) loupModel.drawAnimated(gl, dayFactor, l.anim.pose(), l.anim.pureClip(), l.anim.purePhase());
 		else loupModel.opengldraw(gl, dayFactor);   // -Dagents.anim=false : pose de repos
 		gl.glPopMatrix();
 	}

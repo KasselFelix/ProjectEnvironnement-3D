@@ -1205,11 +1205,13 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
          * avance ici aussi, au même {@code now}, avec l'inclinaison sur la pente (case
          * de {@code stepX} unités monde ; à plat en vue de dessus, où le terrain l'est) ;
          * {@code -Dagents.anim=false} (lu à chaque frame) dessine la pose de repos
-         * (display list), à plat.
+         * (display list), à plat ; {@code -Dagents.poseCache=false} skinne chaque frame
+         * au lieu de rejouer les poses cuites.
          */
         private void updateAgentPoses() {
         	boolean smooth = !"false".equalsIgnoreCase(System.getProperty("agents.smooth"));
         	boolean animate = !"false".equalsIgnoreCase(System.getProperty("agents.anim"));
+        	loader.GLBModel.setPoseCacheEnabled(!"false".equalsIgnoreCase(System.getProperty("agents.poseCache")));
         	agentsSmooth = smooth;
         	double alpha = frameByFrame() ? 0.0 : timeKeeper.alpha();
         	double now = _myWorld.getIteration() - 1 + alpha;
@@ -2239,7 +2241,7 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
          */
         private int perfFrames0;
         /** Compteurs de skinning (GLBModel) au début de la mesure. */
-        private long perfSkinVerts0, perfSkinNanos0;
+        private long perfSkinVerts0, perfSkinNanos0, perfCacheVerts0;
         private static final String PERF_FOLLOW = System.getProperty("perf.follow");
         /** Espèce suivie en mode perf et décalage de chaque animal dans la spirale (null hors suivi). */
         private java.util.List<? extends Agent> perfGroup;
@@ -2260,6 +2262,7 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
                         perfFrames0 = renderFrames;
                         perfSkinVerts0 = loader.GLBModel.skinnedVerticesTotal();
                         perfSkinNanos0 = loader.GLBModel.skinNanosTotal();
+                        perfCacheVerts0 = loader.GLBModel.cachedVerticesTotal();
                         autoshotStep = 2;
                     }
                     break;
@@ -2268,10 +2271,11 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
                         int frames = Math.max(1, renderFrames - perfFrames0);
                         long verts = loader.GLBModel.skinnedVerticesTotal() - perfSkinVerts0;
                         long nanos = loader.GLBModel.skinNanosTotal() - perfSkinNanos0;
+                        long cached = loader.GLBModel.cachedVerticesTotal() - perfCacheVerts0;
                         System.out.printf(java.util.Locale.ROOT,
-                                "[autoshot] perf : FPS moyen=%.1f, sommets skinnés=%d/frame, skinning=%.3f ms/frame, %.2f ns/sommet%n",
+                                "[autoshot] perf : FPS moyen=%.1f, sommets skinnés=%d/frame, skinning=%.3f ms/frame, %.2f ns/sommet, sommets en cache=%d/frame%n",
                                 (renderFrames - perfFrames0) / 12.0, verts / frames, nanos / 1e6 / frames,
-                                verts > 0 ? (double) nanos / verts : 0.0);
+                                verts > 0 ? (double) nanos / verts : 0.0, cached / frames);
                         if (PERF_FOLLOW == null) Runtime.getRuntime().halt(0);
                         shoot("perf-follow-" + PERF_FOLLOW.toLowerCase(java.util.Locale.ROOT));   // cadrage, après la mesure
                         autoshotStep = 3;
