@@ -1514,7 +1514,21 @@ public class Agent extends UniqueDynamicObject{
 	public void updateRenderPose(World myWorld, double now, boolean smooth,
 			float normalizeHeight, double maxTurnDegPerTick, double ticksPerSecond, boolean animate,
 			double cadenceCapHz) {
+		updateRenderPose(myWorld, now, smooth, normalizeHeight, maxTurnDegPerTick, ticksPerSecond,
+				animate, cadenceCapHz, 0);
+	}
+
+	/**
+	 * Comme {@link #updateRenderPose(World, double, boolean, float, double, double, boolean, double)},
+	 * plus l'inclinaison sur la pente ({@link #tiltsOnSlope()}) quand la pose est lissée
+	 * et l'animation allumée ; sinon à plat, comme le rendu d'avant.
+	 * @param cellSize taille d'une case en unités monde ({@code Landscape.stepX}) ; 0 = à plat
+	 */
+	public void updateRenderPose(World myWorld, double now, boolean smooth,
+			float normalizeHeight, double maxTurnDegPerTick, double ticksPerSecond, boolean animate,
+			double cadenceCapHz, double cellSize) {
 		computeRenderPose(myWorld, now, smooth, normalizeHeight, maxTurnDegPerTick);
+		updateTilt(myWorld, now, smooth && animate && cellSize > 0 && tiltsOnSlope(), cellSize);
 		renderAnimated = false;
 		if (!animate) return;
 		if (!animResolved) {
@@ -1561,6 +1575,46 @@ public class Agent extends UniqueDynamicObject{
 				computeAgentAltitude(myWorld, Math.floorMod(cx, w), Math.floorMod(cy, h), normalizeHeight));
 		renderHeadX = motion.headingX();
 		renderHeadY = motion.headingY();
+	}
+
+	// ── Inclinaison sur la pente (rendu seul) : tangage le long du cap, roulis en travers ──
+	private graphics.SlopeTilt tilt;
+	private boolean tiltActive = false;
+	private final double[] tiltTarget = new double[2];
+
+	/** L'espèce s'incline sur la pente (quadrupèdes GLB : loup, mouton). */
+	protected boolean tiltsOnSlope() { return false; }
+
+	private void updateTilt(World myWorld, double now, boolean on, double cellSize) {
+		if (!on) {
+			if (tilt != null) tilt.reset();
+			tiltActive = false;
+			return;
+		}
+		if (tilt == null) tilt = new graphics.SlopeTilt();
+		int w = myWorld.getWidth(), h = myWorld.getHeight();
+		graphics.SlopeTilt.target(renderX, renderY, renderHeadX, renderHeadY, renderAlt, cellSize,
+				(cx, cy) -> computeAgentAltitude(myWorld, Math.floorMod(cx, w), Math.floorMod(cy, h), 0f),
+				tiltTarget);
+		tilt.update(now, tiltTarget[0], tiltTarget[1], graphics.SlopeTilt.DEFAULT_MAX_DEG_PER_TICK);
+		tiltActive = true;
+	}
+
+	/** Tangage rendu, degrés : positif = museau levé (montée) ; 0 à plat, dans l'eau ou sans inclinaison. */
+	public double renderPitchDeg() { return tiltActive ? tilt.pitchDeg() : 0; }
+	/** Roulis rendu, degrés : positif = flanc droit (à droite du cap) plus haut. */
+	public double renderRollDeg() { return tiltActive ? tilt.rollDeg() : 0; }
+
+	/**
+	 * Incline le modèle déjà tourné sur son cap (forward −Y, droite −X, haut +Z) :
+	 * museau levé de {@link #renderPitchDeg()}, flanc droit levé de
+	 * {@link #renderRollDeg()}. À appeler entre la rotation Z et l'échelle ; sans
+	 * appel GL si les deux angles sont nuls (rendu inchangé à plat).
+	 */
+	public void applyRenderTilt(GL2 gl) {
+		double p = renderPitchDeg(), r = renderRollDeg();
+		if (p != 0) gl.glRotatef((float) -p, 1f, 0f, 0f);   // y=−1 (museau) monte de sin p
+		if (r != 0) gl.glRotatef((float) r, 0f, 1f, 0f);    // x=−1 (droite) monte de sin r
 	}
 
 	/** Position rendue en cases, dans [0, largeur) (case entière sans pose calculée). */

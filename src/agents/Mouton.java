@@ -39,6 +39,10 @@ public class Mouton extends Agent {
 	@Override
 	public boolean renderAnchoredAtCorner() { return moutonModel != null; }
 
+	/** Le mouton s'incline sur la pente (tangage et roulis rendus), même sans squelette. */
+	@Override
+	protected boolean tiltsOnSlope() { return true; }
+
 	/**
 	 * Rend un mouton via la display list GLB. À appeler HORS d'un glBegin.
 	 *
@@ -77,6 +81,7 @@ public class Mouton extends Agent {
 		gl.glPushMatrix();
 		gl.glTranslatef(px, py, altitude);
 		gl.glRotatef(angleZdeg, 0f, 0f, 1f);
+		m.applyRenderTilt(gl);   // pente : tangage et roulis (0 à plat, dans l'eau, anim=false)
 		gl.glScalef(scale, scale, scale);
 		moutonModel.opengldraw(gl, dayFactor);
 		gl.glPopMatrix();

@@ -50,6 +50,10 @@ public class Loup extends Agent {
 	@Override
 	protected graphics.AgentAnimator.GaitRig animRig() { return RIG; }
 
+	/** Le loup s'incline sur la pente (tangage et roulis rendus). */
+	@Override
+	protected boolean tiltsOnSlope() { return true; }
+
 	/**
 	 * Rend un loup via la display list GLB. À appeler HORS d'un glBegin.
 	 * Pattern identique à {@link Mouton#displayMoutonAt}. Scale ×2.0 (prédateur
@@ -82,6 +86,7 @@ public class Loup extends Agent {
 		gl.glPushMatrix();
 		gl.glTranslatef(px, py, altitude);
 		gl.glRotatef(angleZdeg, 0f, 0f, 1f);
+		l.applyRenderTilt(gl);   // pente : tangage et roulis (0 à plat, dans l'eau, anim=false)
 		gl.glScalef(scale, scale, scale);
 		if (l.renderAnimated()) loupModel.drawSkinned(gl, dayFactor, l.anim.pose());
 		else loupModel.opengldraw(gl, dayFactor);   // -Dagents.anim=false : pose de repos

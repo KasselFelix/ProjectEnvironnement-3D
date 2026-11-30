@@ -1202,8 +1202,10 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
          * + alpha} (les agents ont lu l'itération avant son incrément). Alpha vaut 0
          * en rendu image par image (modes gif et motion). {@code -Dagents.smooth=false}
          * (lu à chaque frame) revient au rendu par cases. L'animation du squelette
-         * avance ici aussi, au même {@code now} ; {@code -Dagents.anim=false} (lu à
-         * chaque frame) dessine la pose de repos (display list).
+         * avance ici aussi, au même {@code now}, avec l'inclinaison sur la pente (case
+         * de {@code stepX} unités monde ; à plat en vue de dessus, où le terrain l'est) ;
+         * {@code -Dagents.anim=false} (lu à chaque frame) dessine la pose de repos
+         * (display list), à plat.
          */
         private void updateAgentPoses() {
         	boolean smooth = !"false".equalsIgnoreCase(System.getProperty("agents.smooth"));
@@ -1214,10 +1216,12 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
         	float normalizeHeight = (float) heightBooster * heightFactor;
         	double hz = (config != null) ? config.simulationHz : 20;
         	double cadenceCap = (config != null) ? config.animCadenceMaxHz : 0;
+        	// Vue de dessus : terrain dessiné à plat (z = 0), donc agents à plat aussi.
+        	double tiltCell = VIEW_FROM_ABOVE ? 0 : stepX;
         	java.util.List<Agent> list = _myWorld.agents;
         	for (int i = 0; i < list.size(); i++) {
         		list.get(i).updateRenderPose(_myWorld, now, smooth, normalizeHeight,
-        				MotionTrack.DEFAULT_MAX_TURN_DEG_PER_TICK, hz, animate, cadenceCap);
+        				MotionTrack.DEFAULT_MAX_TURN_DEG_PER_TICK, hz, animate, cadenceCap, tiltCell);
         	}
         }
 
@@ -2181,8 +2185,9 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
                     ? " " + a.anim.describe()
                     : " anim=non";
             System.out.println(String.format(java.util.Locale.ROOT,
-                    "[autoshot] %s : case=(%d,%d) pose=(%.3f,%.3f) tour=%.2f cap=%.1f°%s",
-                    label, a.x, a.y, a.renderX(), a.renderY(), u, a.renderModelAngleDeg(), anim));
+                    "[autoshot] %s : case=(%d,%d) pose=(%.3f,%.3f) tour=%.2f cap=%.1f° pente=%.1f°/%.1f°%s",
+                    label, a.x, a.y, a.renderX(), a.renderY(), u, a.renderModelAngleDeg(),
+                    a.renderPitchDeg(), a.renderRollDeg(), anim));
         }
 
         /** Centre la vue 3D libre sur le cratère (épicentre figé en init). */
