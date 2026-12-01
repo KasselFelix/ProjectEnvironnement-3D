@@ -21,13 +21,19 @@ public class Loup extends Agent {
 	public static void initModel(GL2 gl) {
 		try {
 			loupModel = new GLBModel("models/Loup_chibi.glb", false, gl, 0.32f, true); // true = retenir prims pour carcasse tintee
-			// Cache de poses : idle et allures cuites en display lists (skinning
-			// direct pendant les fondus seulement).
-			loader.AnimationClip idle = loupModel.getClip("idle");
-			loupModel.bakePoseCache(gl, graphics.AgentAnimator.cachePhases(RIG, idle != null ? idle.duration : 0));
 		} catch (Exception e) {
 			System.out.println("[Loup] erreur chargement GLB: " + e.getMessage());
 			e.printStackTrace();
+			return;
+		}
+		// Cache de poses : idle et allures cuites en display lists (skinning direct
+		// pendant les fondus seulement). Un échec ici laisse le modèle en service,
+		// skinné à chaque frame (GLBModel.bakePoseCache libère ce qu'il a créé).
+		try {
+			loader.AnimationClip idle = loupModel.getClip("idle");
+			loupModel.bakePoseCache(gl, graphics.AgentAnimator.cachePhases(RIG, idle != null ? idle.duration : 0));
+		} catch (RuntimeException e) {
+			System.out.println("[Loup] cache de poses non cuit, skinning à chaque frame : " + e.getMessage());
 		}
 	}
 

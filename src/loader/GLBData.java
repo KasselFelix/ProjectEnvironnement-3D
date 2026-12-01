@@ -160,6 +160,7 @@ public final class GLBData {
             List<Object> nodes = listOf(root, "nodes");
             skeleton = Skeleton.fromGltf(nodes, (Map<String, Object>) skins.get(0), acc);
             for (Primitive p : prims) {
+                if (p.joints == null) continue;   // primitive sans skin : dessinée au repos
                 for (int j : p.joints)
                     if (j < 0 || j >= skeleton.jointCount())
                         throw new IOException("GLB: JOINTS_0 désigne l'os " + j + " sur " + skeleton.jointCount());

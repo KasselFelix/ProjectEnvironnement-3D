@@ -1271,12 +1271,17 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
         	double s = a.renderModelScale(lenX);
         	double x = agentAnchorX(a), y = agentAnchorY(a), z = agentBodyZ(a);
         	double sx = win[0], sy = win[1], best = 0;
+        	boolean any = false;
         	for (int axis = 0; axis < 3; axis++) {
         		boolean ok = pickGlu.gluProject(x + (axis == 0 ? s : 0), y + (axis == 1 ? s : 0), z + (axis == 2 ? s : 0),
         				mv, 0, proj, 0, view, 0, lodWin, 0);
         		if (!ok || lodWin[2] < 0 || lodWin[2] > 1) continue;
+        		any = true;
         		best = Math.max(best, Math.hypot(lodWin[0] - sx, lodWin[1] - sy));
         	}
+        	// Ancre à l'écran mais les trois bouts derrière la caméra : caméra collée au
+        	// modèle (suivi au rayon minimal), donc très grand à l'écran, pas minuscule.
+        	if (!any) best = Double.POSITIVE_INFINITY;
         	a.setRenderDetail(best, lodPx);
         }
         private final double[] lodWin = new double[3];
@@ -2272,8 +2277,11 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
         /** Compteurs de skinning (GLBModel) au début de la mesure. */
         private long perfSkinVerts0, perfSkinNanos0, perfCacheVerts0, perfAnimated0, perfRest0;
         private static final String PERF_FOLLOW = System.getProperty("perf.follow");
-        /** Espèce suivie en mode perf et décalage de chaque animal dans la spirale (null hors suivi). */
-        private java.util.List<? extends Agent> perfGroup;
+        /**
+         * Animaux placés en spirale en mode perf (copie figée au placement, null hors
+         * suivi) ; {@code perfOffsets} donne le décalage de chacun, au même index.
+         */
+        private java.util.List<Agent> perfGroup;
         private int[] perfOffsets;
         /** Au-delà de cette distance (cases, tore) au suivi, un animal est ramené à son décalage. */
         private static final int PERF_TETHER_CELLS = 7;
@@ -2351,7 +2359,7 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
                     }
                 }
             }
-            perfGroup = species;
+            perfGroup = new java.util.ArrayList<>(species.subList(0, placed));
             Agent a = species.get(0);
             setSelectedAgent(a, 0);
             cameraFollow = true;
@@ -2365,7 +2373,9 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
          * Garde meute ou troupeau dans le cadre pendant la mesure (une errance les
          * disperse de 20 cases en 15 s) : tout animal à plus de
          * {@link #PERF_TETHER_CELLS} cases du suivi revient à son décalage de spirale
-         * autour de lui, si la case est de la terre. Les autres marchent librement.
+         * autour de lui, si la case est de la terre et libre ({@code cellBlockedByAgent},
+         * la règle des déplacements). Les autres marchent librement ; un mort n'est plus
+         * rappelé.
          */
         private void tetherPerfGroup() {
             Agent lead = selectedAgent;
@@ -2374,12 +2384,12 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
             int n = Math.min(perfGroup.size(), perfOffsets.length / 2);
             for (int i = 0; i < n; i++) {
                 Agent b = perfGroup.get(i);
-                if (b == lead) continue;
+                if (b == lead || !b._alive) continue;
                 int dx = Math.abs(b.x - lead.x) % w; dx = Math.min(dx, w - dx);
                 int dy = Math.abs(b.y - lead.y) % h; dy = Math.min(dy, h - dy);
                 if (Math.max(dx, dy) <= PERF_TETHER_CELLS) continue;
                 int cx = Math.floorMod(lead.x + perfOffsets[i * 2], w), cy = Math.floorMod(lead.y + perfOffsets[i * 2 + 1], h);
-                if (_myWorld.getCellHeight(cx, cy) < 0) continue;
+                if (_myWorld.getCellHeight(cx, cy) < 0 || _myWorld.cellBlockedByAgent(cx, cy, b)) continue;
                 b.x = cx;
                 b.y = cy;
             }
@@ -3301,7 +3311,7 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 
 	            	for (int i = 0; i < wcMoutons.moutons.size(); i++) {
 	            		agents.Mouton mt = wcMoutons.moutons.get(i);
-	            		if (!isAgentOnScreen(mt, mv, proj, view, win, marginPx)) continue;
+	            		if (!isAgentOnScreen(mt, mv, proj, view, win, marginPx)) { mt.setRenderOffScreen(); continue; }
 	            		updateAgentDetail(mt, mv, proj, view, win, lodPx);
 	            		agents.Mouton.displayMoutonAt(
 	            			mt, _myWorld, gl,
@@ -3312,7 +3322,7 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 	            	// Passe 2d : loups (GLB 1k faces), même frustum culling.
 	            	for (int i = 0; i < wcMoutons.loups.size(); i++) {
 	            		agents.Loup lp = wcMoutons.loups.get(i);
-	            		if (!isAgentOnScreen(lp, mv, proj, view, win, marginPx)) continue;
+	            		if (!isAgentOnScreen(lp, mv, proj, view, win, marginPx)) { lp.setRenderOffScreen(); continue; }
 	            		updateAgentDetail(lp, mv, proj, view, win, lodPx);
 	            		agents.Loup.displayLoupAt(
 	            			lp, _myWorld, gl,

@@ -338,19 +338,29 @@ public final class GLBModel {
         int[] bases = new int[pc.clipCount()];
         Pose pose = new Pose(skeleton);
         StringBuilder detail = new StringBuilder();
-        for (int i = 0; i < pc.clipCount(); i++) {
-            int n = pc.phases(i);
-            bases[i] = gl.glGenLists(n);
-            for (int k = 0; k < n; k++) {
-                pc.pose(i, k, pose);
-                skinInto(pose);
-                // Les états client (glEnableClientState, pointeurs) s'exécutent tout de
-                // suite pendant la compilation ; glDrawElements est compilé, tableaux lus.
-                gl.glNewList(bases[i] + k, GL2.GL_COMPILE);
-                emitSkinnedArrays(gl);
-                gl.glEndList();
+        try {
+            for (int i = 0; i < pc.clipCount(); i++) {
+                int n = pc.phases(i);
+                bases[i] = gl.glGenLists(n);
+                if (bases[i] == 0) throw new IllegalStateException("glGenLists(" + n + ") a échoué (mémoire ?)");
+                for (int k = 0; k < n; k++) {
+                    pc.pose(i, k, pose);
+                    skinInto(pose);
+                    // Les états client (glEnableClientState, pointeurs) s'exécutent tout de
+                    // suite pendant la compilation ; glDrawElements est compilé, tableaux lus.
+                    gl.glNewList(bases[i] + k, GL2.GL_COMPILE);
+                    emitSkinnedArrays(gl);
+                    gl.glEndList();
+                }
+                detail.append(i == 0 ? "" : ", ").append(pc.clip(i).name).append(' ').append(n);
             }
-            detail.append(i == 0 ? "" : ", ").append(pc.clip(i).name).append(' ').append(n);
+        } catch (RuntimeException e) {
+            // Le modèle reste bon : sans cache, drawAnimated skinne à chaque frame.
+            for (int i = 0; i < bases.length; i++)
+                if (bases[i] != 0) gl.glDeleteLists(bases[i], pc.phases(i));
+            System.out.println("[GLBModel] cache de poses non cuit (" + e.getMessage()
+                    + ") : skinning à chaque frame");
+            return;
         }
         poseCache = pc;
         poseListBase = bases;

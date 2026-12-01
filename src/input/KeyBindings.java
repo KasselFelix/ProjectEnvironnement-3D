@@ -69,8 +69,15 @@ public final class KeyBindings {
         }
     }
 
+    /**
+     * Charge les bindings sauvegardés. Une action absente de la sauvegarde (ajoutée
+     * depuis) prend ses touches par défaut, sauf celles qu'une action sauvegardée du
+     * même contexte utilise déjà : le choix de l'utilisateur prime, et la nouvelle
+     * action reste à assigner (onglet TOUCHES) plutôt que de masquer l'ancienne.
+     */
     public void readFrom(java.util.Properties p) {
         resetDefaults();
+        java.util.Set<GameAction> loaded = java.util.EnumSet.noneOf(GameAction.class);
         for (String name : p.stringPropertyNames()) {
             if (!name.startsWith("key.")) continue;
             GameAction a;
@@ -81,6 +88,13 @@ public final class KeyBindings {
             if (!v.isEmpty())
                 for (String s : v.split(",")) try { l.add(Integer.parseInt(s.trim())); } catch (NumberFormatException ignore) {}
             keys.put(a, l);
+            loaded.add(a);
+        }
+        if (loaded.isEmpty()) return;
+        for (GameAction a : GameAction.values()) {
+            if (loaded.contains(a)) continue;
+            for (GameAction b : loaded)
+                if (b.context == a.context) keys.get(a).removeAll(keys.get(b));
         }
     }
 

@@ -47,7 +47,9 @@ import loader.Skeleton;
  * seuil {@code SimulationConfig.animLodPx}, hystérésis de {@link #LOD_HYSTERESIS})
  * se fond vers la pose de repos en {@link #FADE_SEC}, puis {@link #atRest()} : le
  * dessin rejoue la display list de repos, sans pose calculée ni skinning. Les phases
- * et l'allure continuent d'avancer : au retour, l'animation repart d'un fondu.
+ * et l'allure continuent d'avancer : au retour, l'animation repart d'un fondu. Un
+ * agent hors de l'écran ({@link #setOffScreen()}) passe au repos sans fondu et en
+ * revient sans fondu : personne ne le voit.
  *
  * <p>Sans OpenGL : testable sur les vrais GLB par {@code GLBData}.
  */
@@ -106,6 +108,7 @@ public final class AgentAnimator {
     // Niveau de détail : cible (proche = animé), poids de l'animation (0 = repos).
     private boolean detailNear = true;
     private float detail = 1f;
+    private boolean offScreen = false;
 
     private AgentAnimator(Skeleton skeleton, AnimationClip idle, AnimationClip[] loco, GaitRig rig, int seed) {
         this.idle = idle;
@@ -153,8 +156,33 @@ public final class AgentAnimator {
         return px >= (wasNear ? lodPx : lodPx * (1 + LOD_HYSTERESIS));
     }
 
-    /** Cible du niveau de détail pour les frames suivantes (vrai = animé). */
-    public void setDetailNear(boolean near) { detailNear = near; }
+    /**
+     * Cible du niveau de détail pour les frames suivantes (vrai = animé). Juste après
+     * {@link #setOffScreen()}, l'agent revient à l'écran : le poids se pose d'un coup
+     * sur la cible (le fondu vers le repos n'a été vu de personne, celui du retour
+     * montrerait l'animal figé en entrant dans le cadre).
+     */
+    public void setDetailNear(boolean near) {
+        detailNear = near;
+        if (offScreen) {
+            offScreen = false;
+            detail = near ? 1f : 0f;
+        }
+    }
+
+    /**
+     * Agent hors de l'écran (culling) : au repos tout de suite, sans fondu, donc ni
+     * pose ni skinning tant qu'il n'est pas redessiné. Phases et allure continuent
+     * d'avancer. Le retour passe par {@link #setDetailNear}.
+     */
+    public void setOffScreen() {
+        offScreen = true;
+        detailNear = false;
+        detail = 0f;
+    }
+
+    /** Vrai entre {@link #setOffScreen()} et le {@link #setDetailNear} suivant. */
+    public boolean offScreen() { return offScreen; }
     /** Cible courante du niveau de détail (vrai = animé). */
     public boolean detailNear() { return detailNear; }
     /** Poids de l'animation dans la pose, de 0 (repos) à 1 (animée). */

@@ -59,6 +59,23 @@ class KeyBindingsTest {
     }
 
     @Test
+    void sauvegardeAncienne_nouvelleActionNeVolePasUneToucheChoisie() {
+        // Sauvegarde d'avant PILOT_VIEW : l'utilisateur avait mis TURN_CAM_LEFT sur V.
+        KeyBindings ancienne = new KeyBindings();
+        ancienne.rebindPrimary(GameAction.TURN_CAM_LEFT, KeyEvent.VK_V);
+        java.util.Properties p = new java.util.Properties();
+        ancienne.writeTo(p);
+        p.remove("key." + GameAction.PILOT_VIEW.name());
+        p.remove("key." + GameAction.PILOT_RECENTER.name());
+
+        KeyBindings b = new KeyBindings();
+        b.readFrom(p);
+        assertEquals(GameAction.TURN_CAM_LEFT, b.actionFor(KeyEvent.VK_V, true), "le choix sauvegardé prime");
+        assertTrue(b.keysOf(GameAction.PILOT_VIEW).isEmpty(), "PILOT_VIEW reste à assigner");
+        assertEquals(GameAction.PILOT_RECENTER, b.actionFor(KeyEvent.VK_T, true), "T libre : défaut gardé");
+    }
+
+    @Test
     void resetRetablitLesDefauts() {
         KeyBindings b = new KeyBindings();
         b.rebindPrimary(GameAction.CAM_FWD, KeyEvent.VK_J);

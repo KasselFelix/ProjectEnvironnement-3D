@@ -81,10 +81,26 @@ class GLBDataSkinTest {
         assertTrue(ex.getMessage().contains("hors du squelette"), ex.getMessage());
     }
 
+    @Test
+    void primitiveSansSkinAcoteDUnePrimitiveSkinnee() throws IOException {
+        GLBData d = GLBData.read(glb("STEP", 1, true));
+        assertEquals(2, d.primitives.size());
+        assertNotNull(d.primitives.get(0).joints);
+        assertNull(d.primitives.get(1).joints, "seconde primitive sans JOINTS_0");
+        assertEquals(2, d.skeleton.jointCount());
+    }
+
     // === Fabrication du GLB ===
 
-    /** GLB du schéma de la classe ; le clip « glisse » anime la translation du nœud {@code animNode}. */
     private static byte[] glb(String interpolation, int animNode) {
+        return glb(interpolation, animNode, false);
+    }
+
+    /**
+     * GLB du schéma de la classe ; le clip « glisse » anime la translation du nœud
+     * {@code animNode}. {@code mixed} : une seconde primitive, même triangle, sans skin.
+     */
+    private static byte[] glb(String interpolation, int animNode, boolean mixed) {
         ByteBuffer bin = ByteBuffer.allocate(240).order(ByteOrder.LITTLE_ENDIAN);
         // 0 : positions (3 × VEC3 float), 36 octets
         float[] pos = { 0, 0, 0, 1, 0, 0, 0, 1, 0 };
@@ -117,7 +133,8 @@ class GLBDataSkinTest {
                 + "{\"name\":\"enfant\",\"translation\":[0,2,0],\"rotation\":[0,0," + S45 + "," + S45 + "]},"
                 + "{\"name\":\"mesh\",\"mesh\":0,\"skin\":0,\"translation\":[5,5,5]}],"
                 + "\"skins\":[{\"joints\":[2,1],\"inverseBindMatrices\":4}],"
-                + "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":2,\"WEIGHTS_0\":3},\"indices\":1}]}],"
+                + "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":2,\"WEIGHTS_0\":3},\"indices\":1}"
+                + (mixed ? ",{\"attributes\":{\"POSITION\":0},\"indices\":1}" : "") + "]}],"
                 + "\"animations\":[{\"name\":\"glisse\",\"samplers\":[{\"input\":5,\"output\":6,\"interpolation\":\""
                 + interpolation + "\"}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":" + animNode
                 + ",\"path\":\"translation\"}}]}],"

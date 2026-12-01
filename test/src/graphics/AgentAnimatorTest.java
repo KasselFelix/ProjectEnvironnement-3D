@@ -310,5 +310,38 @@ class AgentAnimatorTest {
         assertEquals("walk", a.pureClip().name);
     }
 
+    @Test
+    void horsEcran_reposSansFonduPuisRetourSansFondu() {
+        AgentAnimator a = neuf(4);
+        for (int t = 0; t <= 5; t++) avance(a, t, PAS);
+        assertEquals("walk", a.pureClip().name);
+
+        a.setOffScreen();
+        assertTrue(a.atRest(), "hors écran : au repos tout de suite");
+        avance(a, 6, PAS);
+        assertTrue(a.atRest());
+        assertNull(a.pureClip(), "ni pose ni skinning hors écran");
+        double phase = a.locoPhase();
+        avance(a, 7, PAS);
+        assertNotEquals(phase, a.locoPhase(), "les phases avancent hors écran");
+
+        // De retour à l'écran, assez grand : animé d'un coup, sans fondu.
+        a.setDetailNear(true);
+        assertFalse(a.offScreen());
+        avance(a, 8, PAS);
+        assertEquals(1f, a.detailWeight());
+        assertEquals("walk", a.pureClip().name);
+
+        // De retour à l'écran, trop petit : reste au repos.
+        a.setOffScreen();
+        a.setDetailNear(false);
+        avance(a, 9, PAS);
+        assertTrue(a.atRest());
+        // Ensuite, le niveau de détail reprend ses fondus.
+        a.setDetailNear(true);
+        avance(a, 10, PAS);
+        assertEquals(0.2f, a.detailWeight(), 1e-6f);
+    }
+
     private static double frac(double v) { return v - Math.floor(v); }
 }

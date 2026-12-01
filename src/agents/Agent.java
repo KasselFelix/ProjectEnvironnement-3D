@@ -1526,6 +1526,15 @@ public class Agent extends UniqueDynamicObject{
 	}
 
 	/**
+	 * Agent hors de l'écran cette frame (culling) : au repos tout de suite, sans pose
+	 * ni inclinaison à calculer tant qu'il n'est pas redessiné (voir
+	 * {@link graphics.AgentAnimator#setOffScreen()}).
+	 */
+	public void setRenderOffScreen() {
+		if (anim != null) anim.setOffScreen();
+	}
+
+	/**
 	 * Comme {@link #updateRenderPose(World, double, boolean, float, double)}, puis
 	 * avance l'animation si {@code animate} : temps {@code Δnow / ticksPerSecond} ;
 	 * idle et cadence sur la vitesse rendue de {@link #motion} (vitesse du dernier
