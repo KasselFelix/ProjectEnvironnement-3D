@@ -43,6 +43,12 @@ import loader.Skeleton;
  * pendant un fondu, {@link #pureClip()} est null et la pose est skinnée. Phases cuites
  * par clip : {@link #cachePhases}.
  *
+ * <p><b>Niveau de détail.</b> Un agent trop petit à l'écran ({@link #nearDetail},
+ * seuil {@code SimulationConfig.animLodPx}, hystérésis de {@link #LOD_HYSTERESIS})
+ * se fond vers la pose de repos en {@link #FADE_SEC}, puis {@link #atRest()} : le
+ * dessin rejoue la display list de repos, sans pose calculée ni skinning. Les phases
+ * et l'allure continuent d'avancer : au retour, l'animation repart d'un fondu.
+ *
  * <p>Sans OpenGL : testable sur les vrais GLB par {@code GLBData}.
  */
 public final class AgentAnimator {
@@ -58,6 +64,11 @@ public final class AgentAnimator {
     public static final int LOCO_CACHE_PHASES = 32;
     /** Poses cuites par seconde de jeu pour idle, joué à sa durée native. */
     public static final double IDLE_CACHE_POSES_PER_SEC = 24;
+    /**
+     * Hystérésis du niveau de détail : un agent animé passe au repos sous le seuil
+     * de pixels, et ne repasse animé qu'au-dessus du seuil × (1 + 0,2).
+     */
+    public static final double LOD_HYSTERESIS = 0.2;
     /** Pas de temps maximal d'une frame, en secondes. */
     private static final double MAX_DT_SEC = 1.0;
 
@@ -80,7 +91,7 @@ public final class AgentAnimator {
     private final double[] strides;
     private final GaitRig rig;
     private final GaitSelector selector;
-    private final Pose pose, poseIdle, poseA, poseB, poseLoco;
+    private final Pose pose, poseIdle, poseA, poseB, poseLoco, poseRest;
 
     private double idlePhase, locoPhase;
     private float locoWeight = 0f;
@@ -92,6 +103,9 @@ public final class AgentAnimator {
     private AnimationClip pureClip;
     private double purePhase;
     private double lastNow = Double.NaN;
+    // Niveau de détail : cible (proche = animé), poids de l'animation (0 = repos).
+    private boolean detailNear = true;
+    private float detail = 1f;
 
     private AgentAnimator(Skeleton skeleton, AnimationClip idle, AnimationClip[] loco, GaitRig rig, int seed) {
         this.idle = idle;
@@ -104,6 +118,7 @@ public final class AgentAnimator {
         this.poseA = new Pose(skeleton);
         this.poseB = new Pose(skeleton);
         this.poseLoco = new Pose(skeleton);
+        this.poseRest = new Pose(skeleton);
         // Suite de Weyl (nombre d'or) : phases bien réparties d'un agent à l'autre.
         double g = 0.6180339887498949;
         this.idlePhase = frac(seed * g);
@@ -125,6 +140,30 @@ public final class AgentAnimator {
         for (String c : rig.clips()) m.put(c, LOCO_CACHE_PHASES);
         return m;
     }
+
+    /**
+     * Niveau de détail, avec hystérésis : l'agent reste (ou devient) animé si sa taille
+     * à l'écran atteint {@code lodPx} (animé jusque-là) ou {@code lodPx × (1 +}
+     * {@link #LOD_HYSTERESIS}{@code )} (au repos jusque-là). {@code lodPx ≤ 0} : toujours animé.
+     * @param wasNear état précédent (vrai = animé)
+     * @param px taille du modèle à l'écran, en pixels
+     */
+    public static boolean nearDetail(boolean wasNear, double px, double lodPx) {
+        if (!(lodPx > 0)) return true;
+        return px >= (wasNear ? lodPx : lodPx * (1 + LOD_HYSTERESIS));
+    }
+
+    /** Cible du niveau de détail pour les frames suivantes (vrai = animé). */
+    public void setDetailNear(boolean near) { detailNear = near; }
+    /** Cible courante du niveau de détail (vrai = animé). */
+    public boolean detailNear() { return detailNear; }
+    /** Poids de l'animation dans la pose, de 0 (repos) à 1 (animée). */
+    public float detailWeight() { return detail; }
+    /**
+     * Vrai quand le fondu vers le repos est fini : {@link #pose()} n'est plus calculée,
+     * le dessin rejoue la display list de repos.
+     */
+    public boolean atRest() { return detail <= 0f; }
 
     /**
      * Animateur d'un modèle, ou null s'il n'a pas de squelette, pas de rig, ou s'il lui
@@ -207,8 +246,22 @@ public final class AgentAnimator {
         idlePhase = frac(idlePhase + dt / idle.duration);
         locoPhase = frac(locoPhase + dt * cadenceHz);
 
-        // Pose : locomotion (mélange d'allures), puis mélange avec idle.
+        // Niveau de détail : fondu vers le repos, puis plus de pose du tout.
+        if (detailNear) detail = Math.min(1f, detail + step);
+        else detail = Math.max(0f, detail - step);
+        if (detail < 1e-6f) detail = 0f;               // 0,8 − 4 × 0,2f ne fait pas toujours 0
+        else if (detail > 1f - 1e-6f) detail = 1f;
         pureClip = null;
+        if (detail <= 0f) return;
+        computePose();
+        if (detail < 1f) {
+            pose.blend(poseRest, pose, detail);
+            pureClip = null;
+        }
+    }
+
+    /** Pose : locomotion (mélange d'allures), puis mélange avec idle. */
+    private void computePose() {
         if (locoWeight <= 0f) {
             pose.sample(idle, idlePhase);
             pureClip = idle;
@@ -262,8 +315,8 @@ public final class AgentAnimator {
     public String describe() {
         String g = (gaitFade >= 1f || gaitFrom == gaitTo) ? rig.clips()[gaitTo]
                 : String.format(java.util.Locale.ROOT, "%s>%s(%.2f)", rig.clips()[gaitFrom], rig.clips()[gaitTo], gaitFade);
-        return String.format(java.util.Locale.ROOT, "allure=%s loco=%.2f phase=%.3f cadence=%.2fHz",
-                g, locoWeight, locoPhase, cadenceHz);
+        return String.format(java.util.Locale.ROOT, "allure=%s loco=%.2f phase=%.3f cadence=%.2fHz detail=%.2f",
+                g, locoWeight, locoPhase, cadenceHz, detail);
     }
 
     private static AnimationClip find(List<AnimationClip> clips, String name) {

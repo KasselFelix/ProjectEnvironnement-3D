@@ -127,6 +127,12 @@ public class SimulationConfig {
      *  1,5 : jugé en jeu le 2026-11-30 (sans plafond, 3,8 à 7,3 Hz font dessin animé). */
     public double animCadenceMaxHz = 1.5;
 
+    /** Niveau de détail de l'animation (loup, mouton) : sous cette taille du modèle à
+     *  l'écran, en pixels, l'agent se fond vers sa pose de repos puis rejoue la display
+     *  list (ni pose ni skinning) ; il redevient animé au-delà de ce seuil + 20 %.
+     *  0 = toujours animé. */
+    public double animLodPx = 30;
+
     // ───── Temps (refonte 2026-05 — cycle complet + ratio jour/nuit) ───────
     /** Fréquence cible de la simulation en Hz. Plage UI [10, 60] pas 5. */
     public int    simulationHz       = 20;

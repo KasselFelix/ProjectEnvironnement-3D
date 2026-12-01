@@ -1501,8 +1501,29 @@ public class Agent extends UniqueDynamicObject{
 	/** Table du rig de l'espèce (clips de locomotion, foulées, hanche) ; null sans animation. */
 	protected graphics.AgentAnimator.GaitRig animRig() { return null; }
 
-	/** La frame en cours dessine {@link #anim} (interrupteur et squelette présents). */
+	/**
+	 * La frame en cours dessine {@link #anim} (interrupteur et squelette présents, et
+	 * agent assez grand à l'écran, ou en plein fondu vers le repos).
+	 */
 	public boolean renderAnimated() { return renderAnimated; }
+
+	/** Échelle du modèle GLB en demi-cases par unité du modèle ({@code displaySize} 1) ; 0 sans GLB. */
+	protected float modelScaleFactor() { return 0f; }
+
+	/** Échelle du modèle GLB rendu, en unités monde par unité du modèle (taille individuelle comprise). */
+	public float renderModelScale(float lenX) {
+		return Math.abs(lenX) * modelScaleFactor() * (float) displaySize();
+	}
+
+	/**
+	 * Niveau de détail de l'animation (rendu seul), d'après la taille du modèle à
+	 * l'écran en pixels : sous {@code lodPx}, fondu vers la pose de repos puis display
+	 * list (hystérésis : {@link graphics.AgentAnimator#nearDetail}) ; {@code lodPx ≤ 0}
+	 * : toujours animé. Effet aux frames suivantes ; sans animateur, ne fait rien.
+	 */
+	public void setRenderDetail(double px, double lodPx) {
+		if (anim != null) anim.setDetailNear(graphics.AgentAnimator.nearDetail(anim.detailNear(), px, lodPx));
+	}
 
 	/**
 	 * Comme {@link #updateRenderPose(World, double, boolean, float, double)}, puis
@@ -1528,7 +1549,9 @@ public class Agent extends UniqueDynamicObject{
 			float normalizeHeight, double maxTurnDegPerTick, double ticksPerSecond, boolean animate,
 			double cadenceCapHz, double cellSize) {
 		computeRenderPose(myWorld, now, smooth, normalizeHeight, maxTurnDegPerTick);
-		updateTilt(myWorld, now, smooth && animate && cellSize > 0 && tiltsOnSlope(), cellSize);
+		// Au repos (détail faible), plus d'inclinaison : à plat, comme la display list.
+		updateTilt(myWorld, now, smooth && animate && cellSize > 0 && tiltsOnSlope()
+				&& (anim == null || !anim.atRest()), cellSize);
 		renderAnimated = false;
 		if (!animate) return;
 		if (!animResolved) {
@@ -1540,7 +1563,7 @@ public class Agent extends UniqueDynamicObject{
 		if (anim == null) return;
 		double speed = smooth ? motion.renderSpeed() : motion.lastStepSpeed(now);
 		anim.advance(now, ticksPerSecond, speed, motion.lastMovingStepSpeed(), displaySize(), cadenceCapHz);
-		renderAnimated = true;
+		renderAnimated = !anim.atRest();
 	}
 
 	private void computeRenderPose(World myWorld, double now, boolean smooth,
@@ -1600,10 +1623,14 @@ public class Agent extends UniqueDynamicObject{
 		tiltActive = true;
 	}
 
-	/** Tangage rendu, degrés : positif = museau levé (montée) ; 0 à plat, dans l'eau ou sans inclinaison. */
-	public double renderPitchDeg() { return tiltActive ? tilt.pitchDeg() : 0; }
+	/**
+	 * Tangage rendu, degrés : positif = museau levé (montée) ; 0 à plat, dans l'eau ou
+	 * sans inclinaison. Suit le fondu du niveau de détail (× poids de l'animation).
+	 */
+	public double renderPitchDeg() { return tiltActive ? tilt.pitchDeg() * tiltWeight() : 0; }
 	/** Roulis rendu, degrés : positif = flanc droit (à droite du cap) plus haut. */
-	public double renderRollDeg() { return tiltActive ? tilt.rollDeg() : 0; }
+	public double renderRollDeg() { return tiltActive ? tilt.rollDeg() * tiltWeight() : 0; }
+	private double tiltWeight() { return anim != null ? anim.detailWeight() : 1.0; }
 
 	/**
 	 * Incline le modèle déjà tourné sur son cap (forward −Y, droite −X, haut +Z) :

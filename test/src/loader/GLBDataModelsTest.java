@@ -10,15 +10,17 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * Lecture des vrais GLB du jeu par {@link GLBData}, sans contexte GL : le loup
  * porte un squelette de 22 os et 4 clips (lot 3 du chantier squelette et
- * allures) ; le mouton et l'arbre restent des meshes statiques.
+ * allures), le mouton aussi, avec les mêmes os (lot 9) ; l'arbre reste un mesh
+ * statique.
  */
 class GLBDataModelsTest {
 
-    private static GLBData loup;
+    private static GLBData loup, mouton;
 
     @BeforeAll
     static void lire() throws Exception {
         loup = GLBData.read("models/Loup_chibi.glb");
+        mouton = GLBData.read("models/Mouton_chibi.glb");
     }
 
     @Test
@@ -33,8 +35,13 @@ class GLBDataModelsTest {
     }
 
     @Test
-    void loupSquelette() {
-        Skeleton sk = loup.skeleton;
+    void loupSquelette() { squelette22Os(loup); }
+
+    @Test
+    void moutonSquelette() { squelette22Os(mouton); }
+
+    private static void squelette22Os(GLBData m) {
+        Skeleton sk = m.skeleton;
         assertNotNull(sk);
         assertEquals(22, sk.jointCount());
         String[] attendus = { "hips", "spine", "chest", "neck", "head", "tail1", "tail2", "tail3",
@@ -67,8 +74,13 @@ class GLBDataModelsTest {
     }
 
     @Test
-    void loupPoidsNormalisesSurQuatreOs() {
-        GLBData.Primitive p = loup.primitives.get(0);
+    void loupPoidsNormalisesSurQuatreOs() { poidsNormalisesSurQuatreOs(loup); }
+
+    @Test
+    void moutonPoidsNormalisesSurQuatreOs() { poidsNormalisesSurQuatreOs(mouton); }
+
+    private static void poidsNormalisesSurQuatreOs(GLBData m) {
+        GLBData.Primitive p = m.primitives.get(0);
         int n = p.vertexCount();
         assertEquals(n * 4, p.joints.length);
         assertEquals(n * 4, p.weights.length);
@@ -91,8 +103,13 @@ class GLBDataModelsTest {
     }
 
     @Test
-    void loupReposDonneDesMatricesDeSkinIdentite() {
-        Skeleton sk = loup.skeleton;
+    void loupReposDonneDesMatricesDeSkinIdentite() { reposDonneDesMatricesDeSkinIdentite(loup); }
+
+    @Test
+    void moutonReposDonneDesMatricesDeSkinIdentite() { reposDonneDesMatricesDeSkinIdentite(mouton); }
+
+    private static void reposDonneDesMatricesDeSkinIdentite(GLBData m) {
+        Skeleton sk = m.skeleton;
         float[][] pose = sk.newRestPose();
         float[] global = new float[sk.jointCount() * 16], skin = new float[sk.jointCount() * 16];
         sk.globalMatrices(pose[0], pose[1], pose[2], global);
@@ -103,11 +120,16 @@ class GLBDataModelsTest {
     }
 
     @Test
-    void loupClipsBouclesEtSurPlace() {
-        Skeleton sk = loup.skeleton;
+    void loupClipsBouclesEtSurPlace() { clipsBouclesEtSurPlace(loup); }
+
+    @Test
+    void moutonClipsBouclesEtSurPlace() { clipsBouclesEtSurPlace(mouton); }
+
+    private static void clipsBouclesEtSurPlace(GLBData m) {
+        Skeleton sk = m.skeleton;
         int hips = sk.indexOf("hips");
         float[][] rest = sk.newRestPose();
-        for (AnimationClip c : loup.clips) {
+        for (AnimationClip c : m.clips) {
             float[][] a = sk.newRestPose(), b = sk.newRestPose();
             c.sample(0f, a[0], a[1], a[2]);
             c.sample(c.duration, b[0], b[1], b[2]);
@@ -127,13 +149,26 @@ class GLBDataModelsTest {
     }
 
     @Test
-    void moutonEtArbreSansSquelette() throws Exception {
-        GLBData mouton = GLBData.read("models/Mouton_chibi.glb");
-        assertNull(mouton.skeleton);
-        assertTrue(mouton.clips.isEmpty());
-        assertEquals(7794, mouton.primitives.get(0).vertexCount());
-        assertNull(mouton.primitives.get(0).joints);
+    void moutonMeshEtClips() {
+        assertEquals(1, mouton.primitives.size());
+        GLBData.Primitive p = mouton.primitives.get(0);
+        // Mêmes triangles, positions et UV qu'avant le rig (gol_check --same-mesh) ;
+        // 7 794 → 7 763 sommets : coutures de normales recalculées à l'export.
+        assertEquals(7763, p.vertexCount());
+        assertEquals(30000, p.indices.length, "10 000 triangles");
+        assertNotNull(p.textureImage, "texture PNG embarquée");
+        Set<String> noms = new HashSet<>();
+        for (AnimationClip c : mouton.clips) noms.add(c.name);
+        assertEquals(Set.of("idle", "walk", "trot", "gallop"), noms);
+        // 240 images/s (lot 9) : 960, 23, 16 et 11 images.
+        assertEquals(4.0f, mouton.clip("idle").duration, 1e-3f);
+        assertEquals(23 / 240f, mouton.clip("walk").duration, 1e-3f);
+        assertEquals(16 / 240f, mouton.clip("trot").duration, 1e-3f);
+        assertEquals(11 / 240f, mouton.clip("gallop").duration, 1e-3f);
+    }
 
+    @Test
+    void arbreSansSquelette() throws Exception {
         GLBData arbre = GLBData.read("models/arbre.glb");
         assertNull(arbre.skeleton);
         assertTrue(arbre.clips.isEmpty());

@@ -54,6 +54,10 @@ public class Loup extends Agent {
 	@Override
 	protected graphics.AgentAnimator.GaitRig animRig() { return RIG; }
 
+	/** Échelle du modèle : 2,0 demi-cases par unité (prédateur plus imposant que le mouton). */
+	@Override
+	protected float modelScaleFactor() { return 2.0f; }
+
 	/** Le loup s'incline sur la pente (tangage et roulis rendus). */
 	@Override
 	protected boolean tiltsOnSlope() { return true; }
@@ -82,7 +86,7 @@ public class Loup extends Agent {
 		float px = offset + x2 * stepX - lenX;
 		float py = offset + y2 * stepY - lenY;
 		// prédateur : plus grand que le mouton, × taille individuelle (§ 10.2).
-		float scale = Math.abs(lenX) * 2.0f * (float) l.displaySize();
+		float scale = l.renderModelScale(lenX);
 
 		// Rotation Z : aligne le forward −Y du modèle sur le cap visuel.
 		float angleZdeg = l.renderModelAngleDeg();
@@ -93,7 +97,7 @@ public class Loup extends Agent {
 		l.applyRenderTilt(gl);   // pente : tangage et roulis (0 à plat, dans l'eau, anim=false)
 		gl.glScalef(scale, scale, scale);
 		if (l.renderAnimated()) loupModel.drawAnimated(gl, dayFactor, l.anim.pose(), l.anim.pureClip(), l.anim.purePhase());
-		else loupModel.opengldraw(gl, dayFactor);   // -Dagents.anim=false : pose de repos
+		else loupModel.opengldraw(gl, dayFactor);   // -Dagents.anim=false ou détail faible : pose de repos
 		gl.glPopMatrix();
 	}
 

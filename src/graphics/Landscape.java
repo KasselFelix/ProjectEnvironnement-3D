@@ -1254,6 +1254,35 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
         	    && sy >= -marginPx && sy <= viewportHeight + marginPx;
         }
 
+        /**
+         * Niveau de détail de l'animation d'un agent à l'écran, appelé juste après
+         * {@link #isAgentOnScreen} ({@code win} y tient la projection de son corps) :
+         * taille du modèle en pixels = plus grande projection d'un segment d'une unité
+         * du modèle ({@link Agent#renderModelScale}) le long de X, Y et Z monde, depuis
+         * ce point. Une distance en cases ne vaudrait ni en vue de dessus (ortho) ni au
+         * zoom. Sert aux frames suivantes ({@link Agent#setRenderDetail}) ; compte
+         * aussi les agents animés et au repos pour la ligne perf.
+         */
+        private void updateAgentDetail(Agent a, double[] mv, double[] proj, int[] view, double[] win, double lodPx) {
+        	if (a.anim != null) {
+        		if (a.renderAnimated()) perfAnimatedDraws++; else perfRestDraws++;
+        	}
+        	if (!(lodPx > 0) || a.anim == null) { a.setRenderDetail(0, lodPx); return; }
+        	double s = a.renderModelScale(lenX);
+        	double x = agentAnchorX(a), y = agentAnchorY(a), z = agentBodyZ(a);
+        	double sx = win[0], sy = win[1], best = 0;
+        	for (int axis = 0; axis < 3; axis++) {
+        		boolean ok = pickGlu.gluProject(x + (axis == 0 ? s : 0), y + (axis == 1 ? s : 0), z + (axis == 2 ? s : 0),
+        				mv, 0, proj, 0, view, 0, lodWin, 0);
+        		if (!ok || lodWin[2] < 0 || lodWin[2] > 1) continue;
+        		best = Math.max(best, Math.hypot(lodWin[0] - sx, lodWin[1] - sy));
+        	}
+        	a.setRenderDetail(best, lodPx);
+        }
+        private final double[] lodWin = new double[3];
+        /** Agents animés dessinés animés / au repos (niveau de détail), cumulés pour la ligne perf. */
+        private long perfAnimatedDraws, perfRestDraws;
+
         public Landscape (World __myWorld, SimulationConfig config)
         {
     		_myWorld = __myWorld;
@@ -2241,7 +2270,7 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
          */
         private int perfFrames0;
         /** Compteurs de skinning (GLBModel) au début de la mesure. */
-        private long perfSkinVerts0, perfSkinNanos0, perfCacheVerts0;
+        private long perfSkinVerts0, perfSkinNanos0, perfCacheVerts0, perfAnimated0, perfRest0;
         private static final String PERF_FOLLOW = System.getProperty("perf.follow");
         /** Espèce suivie en mode perf et décalage de chaque animal dans la spirale (null hors suivi). */
         private java.util.List<? extends Agent> perfGroup;
@@ -2263,6 +2292,8 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
                         perfSkinVerts0 = loader.GLBModel.skinnedVerticesTotal();
                         perfSkinNanos0 = loader.GLBModel.skinNanosTotal();
                         perfCacheVerts0 = loader.GLBModel.cachedVerticesTotal();
+                        perfAnimated0 = perfAnimatedDraws;
+                        perfRest0 = perfRestDraws;
                         autoshotStep = 2;
                     }
                     break;
@@ -2273,9 +2304,10 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
                         long nanos = loader.GLBModel.skinNanosTotal() - perfSkinNanos0;
                         long cached = loader.GLBModel.cachedVerticesTotal() - perfCacheVerts0;
                         System.out.printf(java.util.Locale.ROOT,
-                                "[autoshot] perf : FPS moyen=%.1f, sommets skinnés=%d/frame, skinning=%.3f ms/frame, %.2f ns/sommet, sommets en cache=%d/frame%n",
+                                "[autoshot] perf : FPS moyen=%.1f, sommets skinnés=%d/frame, skinning=%.3f ms/frame, %.2f ns/sommet, sommets en cache=%d/frame, agents animés=%.1f/frame, au repos=%.1f/frame%n",
                                 (renderFrames - perfFrames0) / 12.0, verts / frames, nanos / 1e6 / frames,
-                                verts > 0 ? (double) nanos / verts : 0.0, cached / frames);
+                                verts > 0 ? (double) nanos / verts : 0.0, cached / frames,
+                                (double) (perfAnimatedDraws - perfAnimated0) / frames, (double) (perfRestDraws - perfRest0) / frames);
                         if (PERF_FOLLOW == null) Runtime.getRuntime().halt(0);
                         shoot("perf-follow-" + PERF_FOLLOW.toLowerCase(java.util.Locale.ROOT));   // cadrage, après la mesure
                         autoshotStep = 3;
@@ -3264,10 +3296,13 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 	            	gl.glGetDoublev(GL2.GL_PROJECTION_MATRIX, proj, 0);
 	            	gl.glGetIntegerv(GL2.GL_VIEWPORT,         view, 0);
 	            	final double marginPx = 120.0; // tolérance bord (corps du mouton)
+	            	// Niveau de détail de l'animation : taille du modèle à l'écran (px).
+	            	double lodPx = (config != null) ? config.animLodPx : 0;
 
 	            	for (int i = 0; i < wcMoutons.moutons.size(); i++) {
 	            		agents.Mouton mt = wcMoutons.moutons.get(i);
 	            		if (!isAgentOnScreen(mt, mv, proj, view, win, marginPx)) continue;
+	            		updateAgentDetail(mt, mv, proj, view, win, lodPx);
 	            		agents.Mouton.displayMoutonAt(
 	            			mt, _myWorld, gl,
 	            			movingX, movingY, offset, stepX, stepY,
@@ -3278,6 +3313,7 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 	            	for (int i = 0; i < wcMoutons.loups.size(); i++) {
 	            		agents.Loup lp = wcMoutons.loups.get(i);
 	            		if (!isAgentOnScreen(lp, mv, proj, view, win, marginPx)) continue;
+	            		updateAgentDetail(lp, mv, proj, view, win, lodPx);
 	            		agents.Loup.displayLoupAt(
 	            			lp, _myWorld, gl,
 	            			movingX, movingY, offset, stepX, stepY,

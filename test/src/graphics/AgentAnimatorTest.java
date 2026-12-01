@@ -46,8 +46,8 @@ class AgentAnimatorTest {
 
     @Test
     void sansSqueletteSansClipsOuSansRig_pasDAnimateur() throws Exception {
-        GLBData mouton = GLBData.read("models/Mouton_chibi.glb");
-        assertNull(AgentAnimator.create(mouton.skeleton, mouton.clips, Loup.RIG, 1));
+        GLBData arbre = GLBData.read("models/arbre.glb");
+        assertNull(AgentAnimator.create(arbre.skeleton, arbre.clips, Loup.RIG, 1));
         assertNull(AgentAnimator.create(loup.skeleton, java.util.List.of(), Loup.RIG, 1));
         assertNull(AgentAnimator.create(loup.skeleton, loup.clips, null, 1));
         AgentAnimator.GaitRig sansClip = new AgentAnimator.GaitRig(1, 0.36,
@@ -256,6 +256,58 @@ class AgentAnimatorTest {
         assertEquals(java.util.List.of("idle", "walk", "trot", "gallop"), new java.util.ArrayList<>(m.keySet()));
         assertEquals((int) Math.ceil(idleDur * AgentAnimator.IDLE_CACHE_POSES_PER_SEC), m.get("idle"));
         assertEquals(AgentAnimator.LOCO_CACHE_PHASES, m.get("gallop"));
+    }
+
+    /** Niveau de détail : seuil, hystérésis de 20 %, 0 = toujours animé. */
+    @Test
+    void niveauDeDetail_seuilEtHysteresis() {
+        assertTrue(AgentAnimator.nearDetail(true, 30, 30));
+        assertFalse(AgentAnimator.nearDetail(true, 29.9, 30));
+        assertFalse(AgentAnimator.nearDetail(false, 35, 30), "au repos : il faut dépasser 36 px");
+        assertTrue(AgentAnimator.nearDetail(false, 36, 30));
+        assertTrue(AgentAnimator.nearDetail(false, 0, 0), "seuil nul : toujours animé");
+    }
+
+    /**
+     * Loin : fondu de 0,25 s vers la pose de repos (aucun clip pur pendant le fondu),
+     * puis plus de pose ; les phases avancent toujours ; retour par un fondu inverse.
+     */
+    @Test
+    void niveauDeDetail_fonduVersLeReposPuisRetour() {
+        AgentAnimator a = neuf(4);
+        for (int t = 0; t <= 5; t++) avance(a, t, PAS);
+        assertEquals("walk", a.pureClip().name);
+        loader.Pose marche = new loader.Pose(loup.skeleton);
+        marche.copyFrom(a.pose());
+        loader.Pose repos = new loader.Pose(loup.skeleton);
+
+        a.setDetailNear(false);
+        avance(a, 6, PAS);
+        assertEquals(0.8f, a.detailWeight(), 1e-6f);
+        assertFalse(a.atRest());
+        assertNull(a.pureClip(), "fondu vers le repos : skinné, pas de pose cuite");
+        // Mélange repos / marche à 0,8 de la même phase.
+        loader.Pose m = new loader.Pose(loup.skeleton), attendu = new loader.Pose(loup.skeleton);
+        m.sample(loup.clip("walk"), a.locoPhase());
+        attendu.blend(repos, m, 0.8f);
+        assertArrayEquals(attendu.t, a.pose().t, 1e-6f);
+
+        for (int t = 7; t <= 10; t++) avance(a, t, PAS);
+        assertTrue(a.atRest());
+        assertEquals(0f, a.detailWeight());
+        assertNull(a.pureClip());
+        double phase = a.locoPhase();
+        avance(a, 11, PAS);
+        assertNotEquals(phase, a.locoPhase(), "les phases avancent au repos");
+        assertEquals("walk", a.gaitName());
+
+        a.setDetailNear(true);
+        avance(a, 12, PAS);
+        assertEquals(0.2f, a.detailWeight(), 1e-6f);
+        assertFalse(a.atRest());
+        for (int t = 13; t <= 16; t++) avance(a, t, PAS);
+        assertEquals(1f, a.detailWeight());
+        assertEquals("walk", a.pureClip().name);
     }
 
     private static double frac(double v) { return v - Math.floor(v); }
