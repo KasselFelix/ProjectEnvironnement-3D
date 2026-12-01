@@ -66,6 +66,8 @@ public final class MotionTrack {
     // Dernière pose évaluée (repliée sur le tore) et tangente (cases par tour).
     private double poseX, poseY, tanX, tanY;
     private double rawX, rawY;  // pose déroulée du tracé courant, avant fondu (evalRaw)
+    // Segment parcouru à la dernière évaluation (ticks) et instant de celle-ci.
+    private double segT0, segT1, evalNow;
 
     // Tracé (courbe ou trajet droit) de l'évaluation précédente et fondu en cours
     // au changement de tracé (écart en cases déroulées, résorbé en MODE_BLEND_TICKS).
@@ -196,6 +198,9 @@ public final class MotionTrack {
     private void evalRaw(double now, boolean linear) {
         int i0 = head, i1 = (head + SIZE - 1) % SIZE, i2 = (head + SIZE - 2) % SIZE, i3 = (head + SIZE - 3) % SIZE;
         double u = segmentParam(now, ticks[i0], nextTicks[i0]);
+        segT0 = ticks[i0];
+        segT1 = nextTicks[i0];
+        evalNow = now;
         if (linear) {
             tanX = xs[i0] - xs[i1];
             tanY = ys[i0] - ys[i1];
@@ -268,6 +273,52 @@ public final class MotionTrack {
     /** Tangente de la courbe à la dernière pose, en cases par tour (0 si immobile). */
     public double tangentX() { return tanX; }
     public double tangentY() { return tanY; }
+
+    /**
+     * Vitesse rendue à la dernière évaluation, en cases par tick : longueur de la
+     * tangente (cases par tour) divisée par la durée du segment, 0 hors du segment
+     * (pose arrêtée en bout de tour) ou journal vide. Le fondu de changement de
+     * tracé n'y entre pas.
+     */
+    public double renderSpeed() {
+        if (head < 0 || !(segT1 > segT0) || evalNow < segT0 || evalNow > segT1) return 0;
+        return Math.hypot(tanX, tanY) / (segT1 - segT0);
+    }
+
+    /**
+     * Vitesse effective du dernier tour, en cases par tick : pas de l'avant-dernière
+     * case à la dernière (diagonale comprise) divisé par la durée du tour ; 0 si
+     * l'agent n'a pas bougé, si {@code now} a dépassé le tour suivant, ou avec moins
+     * de deux entrées. Sert au rendu par cases ({@code -Dagents.smooth=false}).
+     */
+    public double lastStepSpeed(double now) {
+        if (head < 0) return 0;
+        int i1 = (head + SIZE - 1) % SIZE;
+        double t0 = ticks[head], t1 = nextTicks[head];
+        if (!(t1 > t0) || now < t0 || now > t1) return 0;
+        return Math.hypot(xs[head] - xs[i1], ys[head] - ys[i1]) / (t1 - t0);
+    }
+
+    /**
+     * Vitesse effective du dernier tour en mouvement du journal, en cases par tick :
+     * pour l'entrée la plus récente qui diffère de la précédente, pas (diagonale
+     * comprise) divisé par la durée de son tour. Les pénalités (altitude, eau, froid,
+     * vent) y sont, puisqu'elles allongent le tour. 0 si aucun des trois derniers tours
+     * n'a bougé. Ne dépend pas du temps rendu : un agent arrêté garde la vitesse de son
+     * dernier pas tant qu'il est au journal (l'allure du pas qui se finit).
+     */
+    public double lastMovingStepSpeed() {
+        if (head < 0) return 0;
+        for (int k = 0; k < SIZE - 1; k++) {
+            int i = (head + SIZE - k) % SIZE, p = (i + SIZE - 1) % SIZE;
+            long dx = xs[i] - xs[p], dy = ys[i] - ys[p];
+            if (dx == 0 && dy == 0) continue;
+            double dur = nextTicks[i] - ticks[i];
+            return (dur > 0) ? Math.hypot(dx, dy) / dur : 0;
+        }
+        return 0;
+    }
+
     /** Cap visuel, vecteur unitaire (même repère que {@code Agent.getLastUnit()}). */
     public double headingX() { return Math.cos(headingRad); }
     public double headingY() { return Math.sin(headingRad); }

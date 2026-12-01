@@ -2,19 +2,22 @@ package loader;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
-import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import javax.imageio.ImageIO;
+import javax.media.opengl.GL;
 import javax.media.opengl.GL2;
 import javax.media.opengl.GLProfile;
+import javax.media.opengl.fixedfunc.GLPointerFunc;
+
+import com.jogamp.common.nio.Buffers;
 
 import com.jogamp.opengl.util.texture.Texture;
 import com.jogamp.opengl.util.texture.awt.AWTTextureIO;
@@ -25,7 +28,12 @@ import com.jogamp.opengl.util.texture.awt.AWTTextureIO;
  * ET meshes à couleurs plates exportés depuis Blender (baseColorFactor, ex.
  * l'arbre tronc+feuillage). Gère plusieurs primitives par mesh (glTF crée une
  * primitive par matériau), positions/normales/UV (UV optionnelles) et les
- * index U8/U16/U32. Pas d'animation ni de skinning.
+ * index U8/U16/U32. La lecture du fichier (squelette et clips compris) est
+ * dans {@link GLBData}, sans GL ; cette classe charge les textures et compile
+ * les display lists. Le squelette et les clips sont exposés
+ * ({@link #getSkeleton()}, {@link #getClips()}) ; la display list reste la pose
+ * de repos, et {@link #drawSkinned} dessine une pose animée (skinning CPU, vertex
+ * arrays côté client).
  *
  * <p>Pourquoi un loader maison plutôt que jglTF : pour rester sur les 8 jars
  * JOGL essentiels (cf. {@code CLAUDE.md} — jglTF ajouterait plusieurs MB de
@@ -66,7 +74,47 @@ public final class GLBModel {
         int[]   indices;
         float[] baseColor = { 1f, 1f, 1f, 1f }; // baseColorFactor (défaut blanc)
         Texture texture;     // baseColorTexture, ou null si couleur plate
+        int[]   joints;      // 4 os par sommet, null sans skin
+        float[] weights;     // 4 poids par sommet, null sans skin
+        // Dessin skinné (null si le modèle n'a pas de squelette) : sommets skinnés
+        // et tampons directs des vertex arrays (UV et indices remplis une fois).
+        float[] skinPos, skinNrm;
+        FloatBuffer posBuf, nrmBuf, texBuf;
+        IntBuffer idxBuf;
     }
+
+    /** Matrices globales et de skin de la pose en cours de dessin (16 floats par os). */
+    private float[] skinGlobals, skinMats;
+    /** Primitives gardées pour {@link #drawSkinned} (null sans squelette). */
+    private List<Prim> skinnedPrims = null;
+
+    // Compteurs cumulés du skinning (tous modèles, thread de rendu) : sommets
+    // skinnés et nanosecondes de calcul CPU (matrices et sommets, hors GL).
+    private static long skinnedVerticesTotal = 0, skinNanosTotal = 0;
+
+    // Sommets dessinés depuis le cache de poses (aucun skinning), tous modèles.
+    private static long cachedVerticesTotal = 0;
+    private static boolean poseCacheEnabled = true;
+
+    /** Sommets dessinés depuis le cache de poses depuis le lancement (tous modèles). */
+    public static long cachedVerticesTotal() { return cachedVerticesTotal; }
+
+    /** Cache de poses ({@link #bakePoseCache}) : plan et première display list de chaque clip. */
+    private PoseCache poseCache = null;
+    private int[] poseListBase = null;
+    /** Sommets du modèle skinné (toutes primitives). */
+    private int skinnedVertexCount = 0;
+
+    /** Sommets skinnés depuis le lancement (tous modèles). */
+    public static long skinnedVerticesTotal() { return skinnedVerticesTotal; }
+    /** Temps CPU de skinning depuis le lancement, en nanosecondes (hors appels GL). */
+    public static long skinNanosTotal() { return skinNanosTotal; }
+
+    /** Squelette du modèle (null si non skinné) et ses clips (vides sinon). */
+    private final Skeleton skeleton;
+    private final List<AnimationClip> clips;
+    /** Décalage retiré aux positions par {@code centerit} (le skinning devra le retirer aussi). */
+    private float centerX, centerY, centerZ;
 
     public GLBModel(String glbPath, boolean centerit, GL2 gl) throws IOException {
         this(glbPath, centerit, gl, 0.0f, false);
@@ -94,81 +142,22 @@ public final class GLBModel {
     public GLBModel(String glbPath, boolean centerit, GL2 gl, float emissionLevel,
             boolean retainPrimsForTinting) throws IOException {
         this.emissionLevel = emissionLevel;
-        byte[] raw = readAll(glbPath);
-        ByteBuffer buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
-        int magic = buf.getInt();
-        if (magic != 0x46546C67) throw new IOException("GLB: magic invalide (0x" + Integer.toHexString(magic) + ")");
-        buf.getInt(); // version
-        buf.getInt(); // totalLen
-
-        int jsonLen = buf.getInt();
-        int jsonType = buf.getInt();
-        if (jsonType != 0x4E4F534A) throw new IOException("GLB: chunk 0 != JSON");
-        byte[] jsonBytes = new byte[jsonLen];
-        buf.get(jsonBytes);
-
-        int binLen = buf.getInt();
-        int binType = buf.getInt();
-        if (binType != 0x004E4942) throw new IOException("GLB: chunk 1 != BIN");
-        int binStart = buf.position();
-        // Les byteOffset glTF sont relatifs à la BIN chunk : on la copie dans un
-        // tableau dédié pour indexer à partir de 0.
-        byte[] bin = new byte[binLen];
-        System.arraycopy(raw, binStart, bin, 0, binLen);
-
-        @SuppressWarnings("unchecked")
-        Map<String,Object> root = (Map<String,Object>) MiniJson.parse(new String(jsonBytes, "UTF-8"));
-
-        List<Object> bufferViews = listOf(root, "bufferViews");
-        List<Object> accessors   = listOf(root, "accessors");
-        List<Object> meshes      = listOf(root, "meshes");
-        List<Object> materials   = listOf(root, "materials");
-        List<Object> textures    = listOf(root, "textures");
-        List<Object> images      = listOf(root, "images");
-
-        @SuppressWarnings("unchecked")
-        Map<String,Object> mesh = (Map<String,Object>) meshes.get(0);
-        @SuppressWarnings("unchecked")
-        List<Object> primitives = (List<Object>) mesh.get("primitives");
-
-        // Décodage de toutes les primitives.
+        // Lecture séparée du dessin (GLBData, sans GL) ; ici on ne fait que
+        // charger les textures et compiler les display lists.
+        GLBData data = GLBData.read(glbPath);
+        this.skeleton = data.skeleton;
+        this.clips = data.clips;
         List<Prim> prims = new ArrayList<Prim>();
-        for (Object po : primitives) {
-            @SuppressWarnings("unchecked")
-            Map<String,Object> prim = (Map<String,Object>) po;
-            @SuppressWarnings("unchecked")
-            Map<String,Object> attrs = (Map<String,Object>) prim.get("attributes");
-
+        for (GLBData.Primitive dp : data.primitives) {
             Prim p = new Prim();
-            int posAcc = ((Number) attrs.get("POSITION")).intValue();
-            int nrmAcc = attrs.containsKey("NORMAL")     ? ((Number) attrs.get("NORMAL")).intValue()     : -1;
-            int uvAcc  = attrs.containsKey("TEXCOORD_0") ? ((Number) attrs.get("TEXCOORD_0")).intValue() : -1;
-            int idxAcc = ((Number) prim.get("indices")).intValue();
-            int matIdx = prim.containsKey("material") ? ((Number) prim.get("material")).intValue() : -1;
-
-            p.positions = readVec3(accessors, bufferViews, bin, posAcc);
-            p.normals   = (nrmAcc >= 0) ? readVec3(accessors, bufferViews, bin, nrmAcc) : null;
-            p.uvs       = (uvAcc >= 0)  ? readVec2(accessors, bufferViews, bin, uvAcc)  : null;
-            p.indices   = readIndices(accessors, bufferViews, bin, idxAcc);
-
-            // Matériau : baseColorTexture (prioritaire) sinon baseColorFactor.
-            if (matIdx >= 0 && materials != null) {
-                @SuppressWarnings("unchecked")
-                Map<String,Object> mat = (Map<String,Object>) materials.get(matIdx);
-                @SuppressWarnings("unchecked")
-                Map<String,Object> pbr = (Map<String,Object>) mat.get("pbrMetallicRoughness");
-                if (pbr != null) {
-                    if (pbr.containsKey("baseColorFactor")) {
-                        @SuppressWarnings("unchecked")
-                        List<Object> bc = (List<Object>) pbr.get("baseColorFactor");
-                        for (int k = 0; k < 4 && k < bc.size(); k++)
-                            p.baseColor[k] = ((Number) bc.get(k)).floatValue();
-                    }
-                    if (pbr.containsKey("baseColorTexture")) {
-                        p.texture = loadTexture(pbr, textures, images, bufferViews, raw, binStart, gl);
-                    }
-                }
-            }
+            p.positions = dp.positions;
+            p.normals   = dp.normals;
+            p.uvs       = dp.uvs;
+            p.indices   = dp.indices;
+            System.arraycopy(dp.baseColor, 0, p.baseColor, 0, 4);
+            p.joints    = dp.joints;
+            p.weights   = dp.weights;
+            if (dp.textureImage != null) p.texture = loadTexture(dp.textureImage, gl);
             prims.add(p);
         }
 
@@ -191,6 +180,7 @@ public final class GLBModel {
                 for (int i = 0; i < p.positions.length; i += 3) {
                     p.positions[i] -= cx; p.positions[i+1] -= cy; p.positions[i+2] -= cz;
                 }
+            centerX = cx; centerY = cy; centerZ = cz;
             leftpoint -= cx; rightpoint -= cx;
             bottompoint -= cy; toppoint -= cy;
             farpoint -= cz; nearpoint -= cz;
@@ -257,11 +247,260 @@ public final class GLBModel {
         // (mouton, loup) — activer via retainPrimsForTinting=true à l'appel.
         if (retainPrimsForTinting) primsRetained = prims;
 
+        // Dessin skinné : tampons alloués une fois, réutilisés à chaque frame.
+        if (skeleton != null) {
+            int nj = skeleton.jointCount();
+            skinGlobals = new float[nj * 16];
+            skinMats = new float[nj * 16];
+            for (Prim p : prims) {
+                int nv = p.positions.length / 3;
+                p.skinPos = new float[nv * 3];
+                p.skinNrm = (p.normals != null) ? new float[nv * 3] : null;
+                p.posBuf = Buffers.newDirectFloatBuffer(nv * 3);
+                if (p.normals != null) p.nrmBuf = Buffers.newDirectFloatBuffer(nv * 3);
+                if (p.uvs != null) {
+                    p.texBuf = Buffers.newDirectFloatBuffer(p.uvs.length);
+                    p.texBuf.put(p.uvs).rewind();
+                }
+                p.idxBuf = Buffers.newDirectIntBuffer(Math.max(1, p.indices.length));
+                p.idxBuf.put(p.indices).rewind();
+                skinnedVertexCount += nv;
+            }
+            skinnedPrims = prims;
+        }
+
         int totalTris = 0, totalVerts = 0;
         for (Prim p : prims) { totalTris += p.indices.length/3; totalVerts += p.positions.length/3; }
         System.out.println("[GLBModel] " + glbPath + " : " + prims.size() + " prim(s), "
                 + totalTris + " triangles, " + totalVerts + " vertices, bbox X[" + leftpoint + ","
-                + rightpoint + "] Y[" + bottompoint + "," + toppoint + "] Z[" + farpoint + "," + nearpoint + "]");
+                + rightpoint + "] Y[" + bottompoint + "," + toppoint + "] Z[" + farpoint + "," + nearpoint + "]"
+                + (skeleton != null ? ", " + skeleton.jointCount() + " os, " + clips.size() + " clip(s)" : ""));
+    }
+
+    /**
+     * Dessine le modèle dans la pose {@code pose} (skinning CPU puis vertex arrays
+     * côté client, comme {@code TerrainMesh}) : mêmes états que la display list
+     * (cull BACK, éclairage double face, {@code GL_COLOR_MATERIAL}, texture
+     * modulée), même émission et même état final qu'{@link #opengldraw(GL2, float)}.
+     * À la pose de repos, image identique à la display list (matrices de skin
+     * identité). Sans squelette, revient à {@link #opengldraw(GL2, float)}.
+     * À appeler hors d'un {@code glBegin}.
+     */
+    public void drawSkinned(GL2 gl, float emissionScale, Pose pose) {
+        if (skinnedPrims == null || pose == null || pose.skeleton != skeleton) {
+            opengldraw(gl, emissionScale);
+            return;
+        }
+        long t0 = System.nanoTime();
+        int nv = skinInto(pose);
+        skinNanosTotal += System.nanoTime() - t0;
+        skinnedVerticesTotal += nv;
+
+        float e = beginAnimated(gl, emissionScale);
+        emitSkinnedArrays(gl);
+        endAnimated(gl, e);
+    }
+
+    /**
+     * Dessine le modèle dans la pose de la frame : si elle joue un clip seul
+     * ({@code clip} non null, hors fondu) et que ce clip est cuit
+     * ({@link #bakePoseCache}), rejoue la phase cuite la plus proche de
+     * {@code phase} (aucun skinning) ; sinon {@link #drawSkinned}. Mêmes états et
+     * même état final dans les deux cas.
+     * @param clip  clip joué seul par la pose, ou null pendant un fondu
+     * @param phase phase de ce clip dans [0, 1)
+     */
+    public void drawAnimated(GL2 gl, float emissionScale, Pose pose, AnimationClip clip, double phase) {
+        int i = (poseCacheEnabled && poseCache != null && pose != null && pose.skeleton == skeleton)
+                ? poseCache.indexOf(clip) : -1;
+        if (i < 0) {
+            drawSkinned(gl, emissionScale, pose);
+            return;
+        }
+        int k = PoseCache.frameIndex(phase, poseCache.phases(i));
+        float e = beginAnimated(gl, emissionScale);
+        gl.glCallList(poseListBase[i] + k);
+        endAnimated(gl, e);
+        cachedVerticesTotal += skinnedVertexCount;
+    }
+
+    /**
+     * Cuit le cache de poses : pour chaque clip nommé dans {@code phasesByClip},
+     * autant de display lists que de phases, chacune la géométrie skinnée de
+     * {@link #drawSkinned} à la phase {@code k / n} (mêmes tableaux, même ordre, même
+     * normale et UV finales). Sans squelette, ne fait rien. Une seule fois par modèle.
+     */
+    public void bakePoseCache(GL2 gl, Map<String, Integer> phasesByClip) {
+        if (skinnedPrims == null || poseCache != null) return;
+        long t0 = System.nanoTime();
+        int vram0 = availableVramKb(gl);
+        PoseCache pc = new PoseCache(clips, phasesByClip);
+        int[] bases = new int[pc.clipCount()];
+        Pose pose = new Pose(skeleton);
+        StringBuilder detail = new StringBuilder();
+        // Erreurs GL d'avant la cuisson : vidées, pour ne lire ensuite que les nôtres.
+        for (int guard = 0; guard < 16 && gl.glGetError() != GL2.GL_NO_ERROR; guard++) { }
+        boolean listOpen = false;
+        try {
+            for (int i = 0; i < pc.clipCount(); i++) {
+                int n = pc.phases(i);
+                bases[i] = gl.glGenLists(n);
+                if (bases[i] == 0) throw new IllegalStateException("glGenLists(" + n + ") a échoué (mémoire ?)");
+                for (int k = 0; k < n; k++) {
+                    pc.pose(i, k, pose);
+                    skinInto(pose);
+                    // Les états client (glEnableClientState, pointeurs) s'exécutent tout de
+                    // suite pendant la compilation ; glDrawElements est compilé, tableaux lus.
+                    gl.glNewList(bases[i] + k, GL2.GL_COMPILE);
+                    listOpen = true;
+                    emitSkinnedArrays(gl);
+                    gl.glEndList();
+                    listOpen = false;
+                    // Manque de mémoire à la compilation : aucune exception Java, la liste
+                    // serait vide et l'agent invisible. On le lit dans glGetError.
+                    if (gl.glGetError() == GL2.GL_OUT_OF_MEMORY)
+                        throw new IllegalStateException("GL_OUT_OF_MEMORY à la phase " + k + " de " + pc.clip(i).name);
+                }
+                detail.append(i == 0 ? "" : ", ").append(pc.clip(i).name).append(' ').append(n);
+            }
+        } catch (RuntimeException e) {
+            // Le modèle reste bon : sans cache, drawAnimated skinne à chaque frame.
+            // Liste encore ouverte : la fermer, sinon la suite de la frame y serait compilée.
+            if (listOpen) gl.glEndList();
+            for (int i = 0; i < bases.length; i++)
+                if (bases[i] != 0) gl.glDeleteLists(bases[i], pc.phases(i));
+            System.out.println("[GLBModel] cache de poses non cuit (" + e.getMessage()
+                    + ") : skinning à chaque frame");
+            return;
+        }
+        poseCache = pc;
+        poseListBase = bases;
+        int vram1 = availableVramKb(gl);
+        System.out.printf(Locale.ROOT, "[GLBModel] cache de poses : %d pose(s) (%s), %.0f ms%s%n",
+                pc.poseCount(), detail, (System.nanoTime() - t0) / 1e6,
+                (vram0 > 0 && vram1 > 0)
+                        ? String.format(Locale.ROOT, ", mémoire vidéo %+.1f Mo", (vram0 - vram1) / 1024.0) : "");
+    }
+
+    /** Cache de poses cuit, null sinon. */
+    public PoseCache getPoseCache() { return poseCache; }
+
+    /** Interrupteur global du cache ({@code -Dagents.poseCache=false} : skinning à chaque frame). */
+    public static void setPoseCacheEnabled(boolean on) { poseCacheEnabled = on; }
+
+    /** Mémoire vidéo libre en Ko (extension NVX), 0 si inconnue. */
+    private static int availableVramKb(GL2 gl) {
+        try {
+            if (!gl.isExtensionAvailable("GL_NVX_gpu_memory_info")) return 0;
+            int[] v = new int[1];
+            gl.glGetIntegerv(0x9049, v, 0);   // GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX
+            return v[0];
+        } catch (RuntimeException ex) {
+            return 0;
+        }
+    }
+
+    /** Skinning CPU de {@code pose} dans les tampons des primitives ; renvoie le nombre de sommets. */
+    private int skinInto(Pose pose) {
+        pose.skinMatrices(skinGlobals, skinMats);
+        int nv = 0;
+        for (Prim p : skinnedPrims) {
+            int n = p.positions.length / 3;
+            if (p.joints != null && p.weights != null) {
+                Skinner.skin(skinMats, p.joints, p.weights, p.positions, p.normals,
+                        centerX, centerY, centerZ, p.skinPos, p.skinNrm, n);
+            } else {
+                System.arraycopy(p.positions, 0, p.skinPos, 0, p.positions.length);
+                if (p.normals != null) System.arraycopy(p.normals, 0, p.skinNrm, 0, p.normals.length);
+            }
+            p.posBuf.clear(); p.posBuf.put(p.skinPos).rewind();
+            if (p.nrmBuf != null) { p.nrmBuf.clear(); p.nrmBuf.put(p.skinNrm).rewind(); }
+            nv += n;
+        }
+        return nv;
+    }
+
+    /** États du dessin animé (ceux de la display list de repos) ; renvoie l'émission posée. */
+    private float beginAnimated(GL2 gl, float emissionScale) {
+        float e = emissionLevel * emissionScale;
+        if (e > 0f) {
+            float[] em = { e, e * 0.97f, e * 0.9f, 1f };
+            gl.glMaterialfv(GL2.GL_FRONT_AND_BACK, GL2.GL_EMISSION, em, 0);
+        }
+        gl.glCullFace(GL2.GL_BACK);
+        gl.glLightModeli(GL2.GL_LIGHT_MODEL_TWO_SIDE, 1);
+        gl.glEnable(GL2.GL_COLOR_MATERIAL);
+        gl.glTexEnvi(GL2.GL_TEXTURE_ENV, GL2.GL_TEXTURE_ENV_MODE, GL2.GL_MODULATE);
+        return e;
+    }
+
+    /**
+     * Géométrie skinnée en cours (tampons de {@link #skinInto}) : par primitive,
+     * texture ou couleur, vertex arrays côté client et {@code glDrawElements}, puis
+     * normale et UV du dernier sommet, comme la display list.
+     */
+    private void emitSkinnedArrays(GL2 gl) {
+        gl.glEnableClientState(GLPointerFunc.GL_VERTEX_ARRAY);
+        Prim last = null;
+        for (Prim p : skinnedPrims) {
+            if (p.indices.length == 0) continue;
+            if (p.texture != null) {
+                gl.glEnable(GL2.GL_TEXTURE_2D);
+                p.texture.bind(gl);
+                gl.glColor4f(1f, 1f, 1f, 1f);
+            } else {
+                gl.glDisable(GL2.GL_TEXTURE_2D);
+                gl.glColor4f(p.baseColor[0], p.baseColor[1], p.baseColor[2], p.baseColor[3]);
+            }
+            gl.glVertexPointer(3, GL.GL_FLOAT, 0, p.posBuf);
+            if (p.nrmBuf != null) {
+                gl.glEnableClientState(GLPointerFunc.GL_NORMAL_ARRAY);
+                gl.glNormalPointer(GL.GL_FLOAT, 0, p.nrmBuf);
+            }
+            if (p.texBuf != null) {
+                gl.glEnableClientState(GLPointerFunc.GL_TEXTURE_COORD_ARRAY);
+                gl.glTexCoordPointer(2, GL.GL_FLOAT, 0, p.texBuf);
+            }
+            gl.glDrawElements(GL.GL_TRIANGLES, p.indices.length, GL.GL_UNSIGNED_INT, p.idxBuf);
+            if (p.texBuf != null) gl.glDisableClientState(GLPointerFunc.GL_TEXTURE_COORD_ARRAY);
+            if (p.nrmBuf != null) gl.glDisableClientState(GLPointerFunc.GL_NORMAL_ARRAY);
+            last = p;
+        }
+        gl.glDisableClientState(GLPointerFunc.GL_VERTEX_ARRAY);
+        // Après un glDrawElements, la normale et l'UV courantes sont indéfinies ; la
+        // display list laissait celles du dernier sommet émis : on les repose.
+        if (last != null) {
+            int v = last.indices[last.indices.length - 1];
+            if (last.skinNrm != null) gl.glNormal3f(last.skinNrm[v*3], last.skinNrm[v*3+1], last.skinNrm[v*3+2]);
+            if (last.uvs != null) gl.glTexCoord2f(last.uvs[v*2], last.uvs[v*2+1]);
+        }
+    }
+
+    /** Même état final que la display list suivie d'{@link #opengldraw(GL2, float)}. */
+    private static void endAnimated(GL2 gl, float e) {
+        if (e > 0f) {
+            float[] noEm = { 0f, 0f, 0f, 1f };
+            gl.glMaterialfv(GL2.GL_FRONT_AND_BACK, GL2.GL_EMISSION, noEm, 0);
+        }
+        gl.glDisable(GL2.GL_TEXTURE_2D);
+        gl.glLightModeli(GL2.GL_LIGHT_MODEL_TWO_SIDE, 0);
+        gl.glCullFace(GL2.GL_FRONT);
+        gl.glDisable(GL2.GL_COLOR_MATERIAL);
+    }
+
+    /** Vrai si {@link #drawSkinned} anime vraiment le modèle (squelette présent). */
+    public boolean isSkinned() { return skinnedPrims != null; }
+
+    /** Squelette du modèle, null s'il n'est pas skinné. */
+    public Skeleton getSkeleton() { return skeleton; }
+
+    /** Clips d'animation (liste vide sans squelette). */
+    public List<AnimationClip> getClips() { return clips; }
+
+    /** Clip nommé, ou null. */
+    public AnimationClip getClip(String name) {
+        for (AnimationClip c : clips) if (c.name.equals(name)) return c;
+        return null;
     }
 
     public void opengldraw(GL2 gl) {
@@ -424,114 +663,22 @@ public final class GLBModel {
 
     // === Helpers internes ===
 
-    /** Charge la baseColorTexture d'un bloc pbrMetallicRoughness en Texture JOGL. */
-    private static Texture loadTexture(Map<String,Object> pbr, List<Object> textures, List<Object> images,
-            List<Object> bufferViews, byte[] raw, int binStart, GL2 gl) {
-        try {
-            @SuppressWarnings("unchecked")
-            Map<String,Object> btex = (Map<String,Object>) pbr.get("baseColorTexture");
-            int texIdx = ((Number) btex.get("index")).intValue();
-            @SuppressWarnings("unchecked")
-            Map<String,Object> tex = (Map<String,Object>) textures.get(texIdx);
-            int imgIdx = ((Number) tex.get("source")).intValue();
-            @SuppressWarnings("unchecked")
-            Map<String,Object> img = (Map<String,Object>) images.get(imgIdx);
-            int imgBV = ((Number) img.get("bufferView")).intValue();
-            @SuppressWarnings("unchecked")
-            Map<String,Object> bv = (Map<String,Object>) bufferViews.get(imgBV);
-            int bvOffset = bv.containsKey("byteOffset") ? ((Number) bv.get("byteOffset")).intValue() : 0;
-            int bvLength = ((Number) bv.get("byteLength")).intValue();
-            byte[] png = new byte[bvLength];
-            System.arraycopy(raw, binStart + bvOffset, png, 0, bvLength);
-            try (InputStream is = new ByteArrayInputStream(png)) {
-                BufferedImage bi = ImageIO.read(is);
-                if (bi == null) return null;
-                Texture t = AWTTextureIO.newTexture(GLProfile.getDefault(), bi, true);
-                t.setTexParameteri(gl, GL2.GL_TEXTURE_MIN_FILTER, GL2.GL_LINEAR_MIPMAP_LINEAR);
-                t.setTexParameteri(gl, GL2.GL_TEXTURE_MAG_FILTER, GL2.GL_LINEAR);
-                t.setTexParameteri(gl, GL2.GL_TEXTURE_WRAP_S, GL2.GL_REPEAT);
-                t.setTexParameteri(gl, GL2.GL_TEXTURE_WRAP_T, GL2.GL_REPEAT);
-                System.out.println("[GLBModel] texture diffuse OK (id=" + t.getTextureObject(gl)
-                        + ", " + bi.getWidth() + "x" + bi.getHeight() + ")");
-                return t;
-            }
+    /** Charge une image embarquée (baseColorTexture) en Texture JOGL, null si illisible. */
+    private static Texture loadTexture(byte[] image, GL2 gl) {
+        try (InputStream is = new ByteArrayInputStream(image)) {
+            BufferedImage bi = ImageIO.read(is);
+            if (bi == null) return null;
+            Texture t = AWTTextureIO.newTexture(GLProfile.getDefault(), bi, true);
+            t.setTexParameteri(gl, GL2.GL_TEXTURE_MIN_FILTER, GL2.GL_LINEAR_MIPMAP_LINEAR);
+            t.setTexParameteri(gl, GL2.GL_TEXTURE_MAG_FILTER, GL2.GL_LINEAR);
+            t.setTexParameteri(gl, GL2.GL_TEXTURE_WRAP_S, GL2.GL_REPEAT);
+            t.setTexParameteri(gl, GL2.GL_TEXTURE_WRAP_T, GL2.GL_REPEAT);
+            System.out.println("[GLBModel] texture diffuse OK (id=" + t.getTextureObject(gl)
+                    + ", " + bi.getWidth() + "x" + bi.getHeight() + ")");
+            return t;
         } catch (Exception ex) {
             System.out.println("[GLBModel] échec chargement texture: " + ex.getMessage());
             return null;
         }
-    }
-
-    private static byte[] readAll(String path) throws IOException {
-        File f = new File(path);
-        byte[] out = new byte[(int) f.length()];
-        try (FileInputStream in = new FileInputStream(f)) {
-            int off = 0, n;
-            while (off < out.length && (n = in.read(out, off, out.length - off)) > 0) off += n;
-        }
-        return out;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<Object> listOf(Map<String,Object> root, String key) {
-        Object v = root.get(key);
-        return (v == null) ? null : (List<Object>) v;
-    }
-
-    /** Offset absolu dans le tableau BIN pour un accessor. */
-    private static int baseOf(List<Object> accessors, List<Object> bvs, int accIdx) {
-        @SuppressWarnings("unchecked")
-        Map<String,Object> acc = (Map<String,Object>) accessors.get(accIdx);
-        int bvIdx = ((Number) acc.get("bufferView")).intValue();
-        int accOffset = acc.containsKey("byteOffset") ? ((Number) acc.get("byteOffset")).intValue() : 0;
-        @SuppressWarnings("unchecked")
-        Map<String,Object> bv = (Map<String,Object>) bvs.get(bvIdx);
-        int bvOffset = bv.containsKey("byteOffset") ? ((Number) bv.get("byteOffset")).intValue() : 0;
-        return bvOffset + accOffset;
-    }
-
-    private static int countOf(List<Object> accessors, int accIdx) {
-        @SuppressWarnings("unchecked")
-        Map<String,Object> acc = (Map<String,Object>) accessors.get(accIdx);
-        return ((Number) acc.get("count")).intValue();
-    }
-
-    private static float[] readVec3(List<Object> accessors, List<Object> bvs, byte[] bin, int accIdx) {
-        int count = countOf(accessors, accIdx);
-        int base = baseOf(accessors, bvs, accIdx);
-        ByteBuffer view = ByteBuffer.wrap(bin, base, count * 12).order(ByteOrder.LITTLE_ENDIAN);
-        float[] out = new float[count * 3];
-        for (int i = 0; i < out.length; i++) out[i] = view.getFloat();
-        return out;
-    }
-
-    private static float[] readVec2(List<Object> accessors, List<Object> bvs, byte[] bin, int accIdx) {
-        int count = countOf(accessors, accIdx);
-        int base = baseOf(accessors, bvs, accIdx);
-        ByteBuffer view = ByteBuffer.wrap(bin, base, count * 8).order(ByteOrder.LITTLE_ENDIAN);
-        float[] out = new float[count * 2];
-        for (int i = 0; i < out.length; i++) out[i] = view.getFloat();
-        return out;
-    }
-
-    /** Index UNSIGNED_BYTE/SHORT/INT → int[]. */
-    private static int[] readIndices(List<Object> accessors, List<Object> bvs, byte[] bin, int accIdx) {
-        @SuppressWarnings("unchecked")
-        Map<String,Object> acc = (Map<String,Object>) accessors.get(accIdx);
-        int comp = ((Number) acc.get("componentType")).intValue();
-        int count = countOf(accessors, accIdx);
-        int base = baseOf(accessors, bvs, accIdx);
-        int[] out = new int[count];
-        if (comp == 5121) {
-            for (int i = 0; i < count; i++) out[i] = bin[base + i] & 0xFF;
-        } else if (comp == 5123) {
-            ByteBuffer v = ByteBuffer.wrap(bin, base, count * 2).order(ByteOrder.LITTLE_ENDIAN);
-            for (int i = 0; i < count; i++) out[i] = v.getShort() & 0xFFFF;
-        } else if (comp == 5125) {
-            ByteBuffer v = ByteBuffer.wrap(bin, base, count * 4).order(ByteOrder.LITTLE_ENDIAN);
-            for (int i = 0; i < count; i++) out[i] = v.getInt();
-        } else {
-            throw new IllegalStateException("GLB: componentType d'indices non géré: " + comp);
-        }
-        return out;
     }
 }

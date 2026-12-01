@@ -24,6 +24,16 @@ public class Loup extends Agent {
 		} catch (Exception e) {
 			System.out.println("[Loup] erreur chargement GLB: " + e.getMessage());
 			e.printStackTrace();
+			return;
+		}
+		// Cache de poses : idle et allures cuites en display lists (skinning direct
+		// pendant les fondus seulement). Un échec ici laisse le modèle en service,
+		// skinné à chaque frame (GLBModel.bakePoseCache libère ce qu'il a créé).
+		try {
+			loader.AnimationClip idle = loupModel.getClip("idle");
+			loupModel.bakePoseCache(gl, graphics.AgentAnimator.cachePhases(RIG, idle != null ? idle.duration : 0));
+		} catch (RuntimeException e) {
+			System.out.println("[Loup] cache de poses non cuit, skinning à chaque frame : " + e.getMessage());
 		}
 	}
 
@@ -33,6 +43,30 @@ public class Loup extends Agent {
 	/** GLB planté au coin de case ; sans modèle, cube de repli centré. */
 	@Override
 	public boolean renderAnchoredAtCorner() { return loupModel != null; }
+
+	/** Modèle animé (squelette et clips idle, walk, trot, gallop). */
+	@Override
+	protected GLBModel animModel() { return loupModel; }
+
+	/**
+	 * Rig du loup (lot 3 du chantier squelette et allures) : modèle de 1 case de long
+	 * à {@code displaySize} 1 (échelle 1,0), hanche à 0,36, foulées mesurées dans
+	 * Blender (pas 0,587, trot 0,928, galop 1,504, unités du modèle).
+	 */
+	public static final graphics.AgentAnimator.GaitRig RIG = new graphics.AgentAnimator.GaitRig(
+			1.0, 0.36, new String[] { "walk", "trot", "gallop" },
+			new double[] { 0.587, 0.928, 1.504 }, graphics.GaitSelector.QUADRUPED_THRESHOLDS);
+
+	@Override
+	protected graphics.AgentAnimator.GaitRig animRig() { return RIG; }
+
+	/** Échelle du modèle : 2,0 demi-cases par unité (prédateur plus imposant que le mouton). */
+	@Override
+	protected float modelScaleFactor() { return 2.0f; }
+
+	/** Le loup s'incline sur la pente (tangage et roulis rendus). */
+	@Override
+	protected boolean tiltsOnSlope() { return true; }
 
 	/**
 	 * Rend un loup via la display list GLB. À appeler HORS d'un glBegin.
@@ -58,7 +92,7 @@ public class Loup extends Agent {
 		float px = offset + x2 * stepX - lenX;
 		float py = offset + y2 * stepY - lenY;
 		// prédateur : plus grand que le mouton, × taille individuelle (§ 10.2).
-		float scale = Math.abs(lenX) * 2.0f * (float) l.displaySize();
+		float scale = l.renderModelScale(lenX);
 
 		// Rotation Z : aligne le forward −Y du modèle sur le cap visuel.
 		float angleZdeg = l.renderModelAngleDeg();
@@ -66,8 +100,10 @@ public class Loup extends Agent {
 		gl.glPushMatrix();
 		gl.glTranslatef(px, py, altitude);
 		gl.glRotatef(angleZdeg, 0f, 0f, 1f);
+		l.applyRenderTilt(gl);   // pente : tangage et roulis (0 à plat, dans l'eau, anim=false)
 		gl.glScalef(scale, scale, scale);
-		loupModel.opengldraw(gl, dayFactor);
+		if (l.renderAnimated()) loupModel.drawAnimated(gl, dayFactor, l.anim.pose(), l.anim.pureClip(), l.anim.purePhase());
+		else loupModel.opengldraw(gl, dayFactor);   // -Dagents.anim=false ou détail faible : pose de repos
 		gl.glPopMatrix();
 	}
 

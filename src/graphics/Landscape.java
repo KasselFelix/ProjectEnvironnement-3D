@@ -555,8 +555,26 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
         /** Vrai si on pilote un agent EN VUE 3D → caméra première personne placée
          *  à l'œil de l'agent (déplacement relatif au regard, façon Minecraft). */
         private boolean firstPersonControl() {
+        	return controllingAgent() && !VIEW_FROM_ABOVE && !pilotThirdPerson;
+        }
+
+        /** Pilotage en vue 3D, troisième personne : caméra en orbite derrière
+         *  l'agent, au même cap que la 1re personne (yaw = rotateX), donc mêmes
+         *  commandes (ZQSD relatifs au regard, A/E pour tourner). */
+        private boolean thirdPersonControl() {
+        	return controllingAgent() && !VIEW_FROM_ABOVE && pilotThirdPerson;
+        }
+
+        /** Pilotage en vue 3D, 1re ou 3e personne (cap caméra = rotateX). */
+        private boolean pilotCamera3D() {
         	return controllingAgent() && !VIEW_FROM_ABOVE;
         }
+
+        /** Vue du pilotage 3D : 3e personne si vrai (touche v en pilotage). Gardée
+         *  d'un pilotage à l'autre tant que la fenêtre vit. */
+        private boolean pilotThirdPerson = false;
+        /** Plongée de la caméra 3e personne du pilotage (degrés, glisser vertical). */
+        private float pilotOrbitPitch = 25.0f;
 
         /** Hauteur de l'œil (unités monde) au-dessus du sol de l'agent en 1ère personne. */
         private static final float FP_EYE_HEIGHT = 4.0f;
@@ -1183,18 +1201,29 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
          * passes) : courbe de son journal de tours au temps {@code now = itération − 1
          * + alpha} (les agents ont lu l'itération avant son incrément). Alpha vaut 0
          * en rendu image par image (modes gif et motion). {@code -Dagents.smooth=false}
-         * (lu à chaque frame) revient au rendu par cases.
+         * (lu à chaque frame) revient au rendu par cases. L'animation du squelette
+         * avance ici aussi, au même {@code now}, avec l'inclinaison sur la pente (case
+         * de {@code stepX} unités monde ; à plat en vue de dessus, où le terrain l'est) ;
+         * {@code -Dagents.anim=false} (lu à chaque frame) dessine la pose de repos
+         * (display list), à plat ; {@code -Dagents.poseCache=false} skinne chaque frame
+         * au lieu de rejouer les poses cuites.
          */
         private void updateAgentPoses() {
         	boolean smooth = !"false".equalsIgnoreCase(System.getProperty("agents.smooth"));
+        	boolean animate = !"false".equalsIgnoreCase(System.getProperty("agents.anim"));
+        	loader.GLBModel.setPoseCacheEnabled(!"false".equalsIgnoreCase(System.getProperty("agents.poseCache")));
         	agentsSmooth = smooth;
         	double alpha = frameByFrame() ? 0.0 : timeKeeper.alpha();
         	double now = _myWorld.getIteration() - 1 + alpha;
         	float normalizeHeight = (float) heightBooster * heightFactor;
+        	double hz = (config != null) ? config.simulationHz : 20;
+        	double cadenceCap = (config != null) ? config.animCadenceMaxHz : 0;
+        	// Vue de dessus : terrain dessiné à plat (z = 0), donc agents à plat aussi.
+        	double tiltCell = VIEW_FROM_ABOVE ? 0 : stepX;
         	java.util.List<Agent> list = _myWorld.agents;
         	for (int i = 0; i < list.size(); i++) {
         		list.get(i).updateRenderPose(_myWorld, now, smooth, normalizeHeight,
-        				MotionTrack.DEFAULT_MAX_TURN_DEG_PER_TICK);
+        				MotionTrack.DEFAULT_MAX_TURN_DEG_PER_TICK, hz, animate, cadenceCap, tiltCell);
         	}
         }
 
@@ -1224,6 +1253,46 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
         	return sx >= -marginPx && sx <= viewportWidth  + marginPx
         	    && sy >= -marginPx && sy <= viewportHeight + marginPx;
         }
+
+        /**
+         * Niveau de détail de l'animation d'un agent à l'écran, appelé juste après
+         * {@link #isAgentOnScreen} ({@code win} y tient la projection de son corps) :
+         * taille du modèle en pixels = plus grande projection d'un segment d'une unité
+         * du modèle ({@link Agent#renderModelScale}) le long de X, Y et Z monde, depuis
+         * ce point. Une distance en cases ne vaudrait ni en vue de dessus (ortho) ni au
+         * zoom. Sert aux frames suivantes ({@link Agent#setRenderDetail}) ; compte
+         * aussi les agents animés et au repos pour la ligne perf.
+         */
+        private void updateAgentDetail(Agent a, double[] mv, double[] proj, int[] view, double[] win, double lodPx) {
+        	if (a.anim != null) {
+        		if (a.renderAnimated()) perfAnimatedDraws++; else perfRestDraws++;
+        	}
+        	if (!(lodPx > 0) || a.anim == null) { a.setRenderDetail(0, lodPx); return; }
+        	double s = a.renderModelScale(lenX);
+        	double x = agentAnchorX(a), y = agentAnchorY(a), z = agentBodyZ(a);
+        	double sx = win[0], sy = win[1], best = 0;
+        	boolean any = false, nearSide = false;
+        	for (int axis = 0; axis < 3; axis++) {
+        		double px = x + (axis == 0 ? s : 0), py = y + (axis == 1 ? s : 0), pz = z + (axis == 2 ? s : 0);
+        		boolean ok = pickGlu.gluProject(px, py, pz, mv, 0, proj, 0, view, 0, lodWin, 0);
+        		// Côté caméra : entre l'œil et le plan proche (profondeur < 0), ou derrière
+        		// l'œil (z caméra ≥ 0 ; la projection y donne une profondeur > 1, comme
+        		// au-delà du plan lointain, d'où ce test dans le repère de la caméra).
+        		double eyeZ = mv[2] * px + mv[6] * py + mv[10] * pz + mv[14];
+        		if ((ok && lodWin[2] < 0) || eyeZ >= 0) nearSide = true;
+        		if (!ok || lodWin[2] < 0 || lodWin[2] > 1) continue;
+        		any = true;
+        		best = Math.max(best, Math.hypot(lodWin[0] - sx, lodWin[1] - sy));
+        	}
+        	// Ancre à l'écran mais aucun bout projeté, dont un derrière la caméra : caméra
+        	// collée au modèle (suivi au rayon minimal), donc très grand à l'écran. Des bouts
+        	// au-delà du plan lointain seulement : agent au bord de la vue, minuscule (best = 0).
+        	if (!any && nearSide) best = Double.POSITIVE_INFINITY;
+        	a.setRenderDetail(best, lodPx);
+        }
+        private final double[] lodWin = new double[3];
+        /** Agents animés dessinés animés / au repos (niveau de détail), cumulés pour la ligne perf. */
+        private long perfAnimatedDraws, perfRestDraws;
 
         public Landscape (World __myWorld, SimulationConfig config)
         {
@@ -2154,9 +2223,13 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
             long tick = a.motion.lastTick(), next = a.motion.lastNextTick();
             double now = _myWorld.getIteration() - 1;   // alpha = 0
             double u = (next > tick) ? (now - tick) / (double) (next - tick) : 0.0;
+            String anim = (a.anim != null && a.renderAnimated())
+                    ? " " + a.anim.describe()
+                    : " anim=non";
             System.out.println(String.format(java.util.Locale.ROOT,
-                    "[autoshot] %s : case=(%d,%d) pose=(%.3f,%.3f) tour=%.2f cap=%.1f°",
-                    label, a.x, a.y, a.renderX(), a.renderY(), u, a.renderModelAngleDeg()));
+                    "[autoshot] %s : case=(%d,%d) pose=(%.3f,%.3f) tour=%.2f cap=%.1f° pente=%.1f°/%.1f°%s",
+                    label, a.x, a.y, a.renderX(), a.renderY(), u, a.renderModelAngleDeg(),
+                    a.renderPitchDeg(), a.renderRollDeg(), anim));
         }
 
         /** Centre la vue 3D libre sur le cratère (épicentre figé en init). */
@@ -2202,15 +2275,153 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
          * Mesure de performance (mode {@code -Dautoshot=perf}) : bascule en vue 3D
          * avec la caméra par défaut, laisse tourner 15 s puis quitte. À combiner
          * avec {@code -Dprofile=true} pour le détail par passe dans la console.
+         * {@code -Dperf.follow=loup|mouton} suit en 3e personne l'animal de cette
+         * espèce qui a le plus de congénères à moins de 6 cases (meute ou troupeau
+         * dans le cadre) : mesure le coût des modèles vus de près.
          */
         private int perfFrames0;
+        /** Compteurs de skinning (GLBModel) au début de la mesure. */
+        private long perfSkinVerts0, perfSkinNanos0, perfCacheVerts0, perfAnimated0, perfRest0;
+        private static final String PERF_FOLLOW = System.getProperty("perf.follow");
+        /**
+         * Animaux placés en spirale en mode perf (copie figée au placement, null hors
+         * suivi) ; {@code perfOffsets} donne le décalage de chacun, au même index.
+         */
+        private java.util.List<Agent> perfGroup;
+        private int[] perfOffsets;
+        /** Au-delà de cette distance (cases, tore) au suivi, un animal est ramené à son décalage. */
+        private static final int PERF_TETHER_CELLS = 7;
 
         private void runAutoshotPerf(long t) {
+            if (perfGroup != null) tetherPerfGroup();
             switch (autoshotStep) {
-                case 0: VIEW_FROM_ABOVE = false; autoshotStep = 1; break;
-                case 1: if (t >= 3000) { perfFrames0 = renderFrames; autoshotStep = 2; } break; // 3 s de chauffe (JIT, chargement)
-                case 2: if (t >= 15000) { System.out.printf("[autoshot] perf : FPS moyen=%.1f%n", (renderFrames - perfFrames0) / 12.0); Runtime.getRuntime().halt(0); } break;
+                case 0:
+                    VIEW_FROM_ABOVE = false;
+                    if (PERF_FOLLOW != null) startPerfFollow();
+                    autoshotStep = 1;
+                    return;
+                case 1:
+                    if (t >= 3000) {   // 3 s de chauffe (JIT, chargement)
+                        perfFrames0 = renderFrames;
+                        perfSkinVerts0 = loader.GLBModel.skinnedVerticesTotal();
+                        perfSkinNanos0 = loader.GLBModel.skinNanosTotal();
+                        perfCacheVerts0 = loader.GLBModel.cachedVerticesTotal();
+                        perfAnimated0 = perfAnimatedDraws;
+                        perfRest0 = perfRestDraws;
+                        autoshotStep = 2;
+                    }
+                    break;
+                case 2:
+                    if (t >= 15000) {
+                        int frames = Math.max(1, renderFrames - perfFrames0);
+                        long verts = loader.GLBModel.skinnedVerticesTotal() - perfSkinVerts0;
+                        long nanos = loader.GLBModel.skinNanosTotal() - perfSkinNanos0;
+                        long cached = loader.GLBModel.cachedVerticesTotal() - perfCacheVerts0;
+                        System.out.printf(java.util.Locale.ROOT,
+                                "[autoshot] perf : FPS moyen=%.1f, sommets skinnés=%d/frame, skinning=%.3f ms/frame, %.2f ns/sommet, sommets en cache=%d/frame, agents animés=%.1f/frame, au repos=%.1f/frame%n",
+                                (renderFrames - perfFrames0) / 12.0, verts / frames, nanos / 1e6 / frames,
+                                verts > 0 ? (double) nanos / verts : 0.0, cached / frames,
+                                (double) (perfAnimatedDraws - perfAnimated0) / frames, (double) (perfRestDraws - perfRest0) / frames);
+                        if (PERF_FOLLOW == null) Runtime.getRuntime().halt(0);
+                        shoot("perf-follow-" + PERF_FOLLOW.toLowerCase(java.util.Locale.ROOT));   // cadrage, après la mesure
+                        autoshotStep = 3;
+                    }
+                    break;
+                case 3: Runtime.getRuntime().halt(0); break;   // capture écrite à la fin du display() précédent
             }
+        }
+
+        /**
+         * Mode perf suivi : les agents naissent au hasard ({@code Math.random}, hors
+         * {@code -Dmap}), donc une meute ou un troupeau dans le cadre n'arrive presque
+         * jamais seul. Pour une mesure reproductible, toute l'espèce
+         * {@link #PERF_FOLLOW} est replacée en spirale (cases de terre) autour d'une
+         * case fixe de la carte, la terre la plus proche du centre entourée de terre,
+         * et la caméra suit le premier animal, regard plongeant (peu d'horizon).
+         * Quitte en erreur si l'espèce est inconnue ou absente.
+         */
+        private void startPerfFollow() {
+            java.util.List<? extends Agent> species;
+            if ("loup".equalsIgnoreCase(PERF_FOLLOW)) species = _myWorld.loups;
+            else if ("mouton".equalsIgnoreCase(PERF_FOLLOW)) species = _myWorld.moutons;
+            else { System.out.println("[autoshot] perf : perf.follow inconnu (" + PERF_FOLLOW + "), attendu loup|mouton"); Runtime.getRuntime().halt(1); return; }
+            if (species.isEmpty()) { System.out.println("[autoshot] perf : aucun " + PERF_FOLLOW + ", abandon"); Runtime.getRuntime().halt(1); return; }
+            int w = _myWorld.getWidth(), h = _myWorld.getHeight();
+            int[] anchor = perfAnchorCell(w, h);
+            // Spirale carrée, une case par animal (20 moutons tiennent dans 5 × 5 cases).
+            int placed = 0;
+            perfOffsets = new int[species.size() * 2];
+            for (int r = 0; placed < species.size() && r < Math.max(w, h); r++) {
+                for (int dx = -r; dx <= r && placed < species.size(); dx++) {
+                    for (int dy = -r; dy <= r && placed < species.size(); dy++) {
+                        if (Math.max(Math.abs(dx), Math.abs(dy)) != r) continue;   // anneau r seul
+                        int cx = Math.floorMod(anchor[0] + dx, w), cy = Math.floorMod(anchor[1] + dy, h);
+                        if (_myWorld.getCellHeight(cx, cy) < 0) continue;
+                        perfOffsets[placed * 2] = dx;
+                        perfOffsets[placed * 2 + 1] = dy;
+                        Agent b = species.get(placed++);
+                        b.x = cx;
+                        b.y = cy;   // MotionTrack.ensureCell remet le journal sur place au rendu
+                    }
+                }
+            }
+            perfGroup = new java.util.ArrayList<>(species.subList(0, placed));
+            Agent a = species.get(0);
+            setSelectedAgent(a, 0);
+            cameraFollow = true;
+            orbitRadius = 30f;
+            orbitPitch = 60f;
+            System.out.println("[autoshot] perf : suit " + PERF_FOLLOW + " 0, " + placed + " "
+                    + PERF_FOLLOW + "(s) regroupés autour de (" + anchor[0] + "," + anchor[1] + ")");
+        }
+
+        /**
+         * Garde meute ou troupeau dans le cadre pendant la mesure (une errance les
+         * disperse de 20 cases en 15 s) : tout animal à plus de
+         * {@link #PERF_TETHER_CELLS} cases du suivi revient à son décalage de spirale
+         * autour de lui, si la case est de la terre et libre ({@code cellBlockedByAgent},
+         * la règle des déplacements). Les autres marchent librement ; un mort n'est plus
+         * rappelé.
+         */
+        private void tetherPerfGroup() {
+            Agent lead = selectedAgent;
+            if (lead == null) return;
+            int w = _myWorld.getWidth(), h = _myWorld.getHeight();
+            int n = Math.min(perfGroup.size(), perfOffsets.length / 2);
+            for (int i = 0; i < n; i++) {
+                Agent b = perfGroup.get(i);
+                if (b == lead || !b._alive) continue;
+                int dx = Math.abs(b.x - lead.x) % w; dx = Math.min(dx, w - dx);
+                int dy = Math.abs(b.y - lead.y) % h; dy = Math.min(dy, h - dy);
+                if (Math.max(dx, dy) <= PERF_TETHER_CELLS) continue;
+                int cx = Math.floorMod(lead.x + perfOffsets[i * 2], w), cy = Math.floorMod(lead.y + perfOffsets[i * 2 + 1], h);
+                if (_myWorld.getCellHeight(cx, cy) < 0 || _myWorld.cellBlockedByAgent(cx, cy, b)) continue;
+                b.x = cx;
+                b.y = cy;
+            }
+        }
+
+        /** Case de terre la plus proche du centre de la carte dont le carré 9×9 est
+         *  tout en terre ; à défaut, le centre. Ne dépend que du relief ({@code -Dmap}). */
+        private int[] perfAnchorCell(int w, int h) {
+            int sx = w / 2, sy = h / 2;
+            for (int r = 0; r < Math.max(w, h) / 2; r++) {
+                for (int dx = -r; dx <= r; dx++) {
+                    for (int dy = -r; dy <= r; dy++) {
+                        if (Math.max(Math.abs(dx), Math.abs(dy)) != r) continue;
+                        int cx = Math.floorMod(sx + dx, w), cy = Math.floorMod(sy + dy, h);
+                        if (allLandAround(cx, cy, 4, w, h)) return new int[] { cx, cy };
+                    }
+                }
+            }
+            return new int[] { sx, sy };
+        }
+
+        private boolean allLandAround(int cx, int cy, int r, int w, int h) {
+            for (int dx = -r; dx <= r; dx++)
+                for (int dy = -r; dy <= r; dy++)
+                    if (_myWorld.getCellHeight(Math.floorMod(cx + dx, w), Math.floorMod(cy + dy, h)) < 0) return false;
+            return true;
         }
 
         private void runAutoshot3D(long t) {
@@ -2477,6 +2688,9 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
         		// un glTranslatef posé après les étoiles.
         		followShiftX = 0f;
         		followShiftY = 0f;
+        		// 1re personne : l'œil est celui de l'agent, le suivi est forcé (un défilement
+        		// en 3e personne ou en vue de dessus l'avait peut-être coupé).
+        		if (firstPersonControl()) cameraFollow = true;
         		if (cameraFollow && selectedAgent != null) {
         			int w = _myWorld.getWidth();
         			int h = _myWorld.getHeight();
@@ -2621,6 +2835,22 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
                 	gl.glRotatef(rotateX,     0.0f, 1.0f, 0.0f);
                 	gl.glRotatef(-90.f,       1.0f, 0.0f, 0.0f);
                 	gl.glTranslatef(0.0f, 0.0f, -agentAltitudeWorld - FP_EYE_HEIGHT);
+                	gl.glEnable(GL2.GL_FOG);
+                }
+                else if ( thirdPersonControl() )
+                {
+                	// Pilotage 3e PERSONNE : orbite comme le suivi, mais au cap de la
+                	// 1re personne (rotateX) : la caméra reste derrière le regard, ZQSD
+                	// et A/E gardent le même sens. Plongée pilotOrbitPitch (glisser),
+                	// recul orbitRadius (molette), focale comme le suivi.
+                	float agentAltitudeWorld = selectedAgent.renderAltitude(_myWorld,
+                			(float) heightBooster * heightFactor);
+                	gl.glTranslatef(0.0f, 0.0f, -orbitRadius);
+                	gl.glRotatef(pilotOrbitPitch, 1.0f, 0.0f, 0.0f);
+                	gl.glRotatef(rotateX,         0.0f, 1.0f, 0.0f);
+                	gl.glRotatef(-90.f, 1.0f, 0.0f, 0.0f);
+                	float focalZ = Math.max(ORBIT_FOCAL_Z_MIN, orbitRadius * ORBIT_FOCAL_Z_RATIO);
+                	gl.glTranslatef(0.0f, 0.0f, -agentAltitudeWorld - focalZ);
                 	gl.glEnable(GL2.GL_FOG);
                 }
                 else if ( cameraFollow && selectedAgent != null )
@@ -3085,10 +3315,13 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 	            	gl.glGetDoublev(GL2.GL_PROJECTION_MATRIX, proj, 0);
 	            	gl.glGetIntegerv(GL2.GL_VIEWPORT,         view, 0);
 	            	final double marginPx = 120.0; // tolérance bord (corps du mouton)
+	            	// Niveau de détail de l'animation : taille du modèle à l'écran (px).
+	            	double lodPx = (config != null) ? config.animLodPx : 0;
 
 	            	for (int i = 0; i < wcMoutons.moutons.size(); i++) {
 	            		agents.Mouton mt = wcMoutons.moutons.get(i);
-	            		if (!isAgentOnScreen(mt, mv, proj, view, win, marginPx)) continue;
+	            		if (!isAgentOnScreen(mt, mv, proj, view, win, marginPx)) { mt.setRenderOffScreen(); continue; }
+	            		updateAgentDetail(mt, mv, proj, view, win, lodPx);
 	            		agents.Mouton.displayMoutonAt(
 	            			mt, _myWorld, gl,
 	            			movingX, movingY, offset, stepX, stepY,
@@ -3098,7 +3331,8 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 	            	// Passe 2d : loups (GLB 1k faces), même frustum culling.
 	            	for (int i = 0; i < wcMoutons.loups.size(); i++) {
 	            		agents.Loup lp = wcMoutons.loups.get(i);
-	            		if (!isAgentOnScreen(lp, mv, proj, view, win, marginPx)) continue;
+	            		if (!isAgentOnScreen(lp, mv, proj, view, win, marginPx)) { lp.setRenderOffScreen(); continue; }
+	            		updateAgentDetail(lp, mv, proj, view, win, lodPx);
 	            		agents.Loup.displayLoupAt(
 	            			lp, _myWorld, gl,
 	            			movingX, movingY, offset, stepX, stepY,
@@ -3451,14 +3685,13 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 			// donc sur le fait qu'un drag GAUCHE en cours arme draggingLeft : tout
 			// mouseDragged reçu SANS draggingLeft est forcément un autre bouton.
 			if (!draggingLeft) {
-				// En pilotage manuel, le drag gauche tourne déjà la caméra ; on
-				// laisse le bouton droit tranquille (pas de pan qui casserait le
-				// recadrage). controllingAgent() couvre ce cas.
-				if (controllingAgent()) { draggingRight = false; return; }
+				// 1re personne : aucun pan (sortirait de la vue de l'agent).
+				if (firstPersonControl()) { draggingRight = false; return; }
 				// 3D + suivi : le drag droit CASSE le suivi puis pan (intention
-				// documentée), au lieu d'être un no-op.
+				// documentée), au lieu d'être un no-op. En pilotage aussi (3e personne,
+				// vue de dessus) : l'agent reste piloté, t recentre la caméra sur lui.
 				boolean follow3D = !VIEW_FROM_ABOVE && cameraFollow && selectedAgent != null;
-				if (follow3D) cameraFollow = false;
+				if (follow3D || controllingAgent()) detachCameraForPan();
 				if (!draggingRight) {        // début du drag droit : arme + référence
 					draggingRight = true;
 					lastDragX = mouse.getX();
@@ -3509,10 +3742,11 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 
 			// Ctrl + glisser gauche = pan, dans toutes les vues : au pavé tactile, deux
 			// doigts enfoncés donnent un clic droit instantané puis un défilement, jamais
-			// de glisser droit. Comme le drag droit, il quitte le suivi en 3D ; sans
-			// effet en pilotage (le glisser y tourne la caméra).
-			if (mouse.isControlDown() && !controllingAgent()) {
-				if (follow3D) cameraFollow = false;
+			// de glisser droit. Comme le drag droit, il quitte le suivi en 3D et en
+			// pilotage (sans Ctrl, le glisser y tourne la caméra), sauf en 1re personne
+			// où aucun glisser ne déplace la carte (il ne fait que tourner le regard).
+			if (mouse.isControlDown() && !firstPersonControl()) {
+				if (follow3D || controllingAgent()) detachCameraForPan();
 				panFromDrag(dx, dy);
 				return;
 			}
@@ -3524,6 +3758,11 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 				// modifiait orbitYaw/orbitPitch (ignorés en FP) → drag sans effet.
 				rotateX    += dx * ROT_SENSITIVITY;
 				cameraPitch = Math.max(-80f, Math.min(80f, cameraPitch + dy * ROT_SENSITIVITY));
+			} else if (thirdPersonControl()) {
+				// Pilotage 3e personne : le glisser tourne le cap (rotateX, celui des
+				// commandes) et la plongée de l'orbite.
+				rotateX         += dx * ORBIT_SENSITIVITY;
+				pilotOrbitPitch  = Math.max(5f, Math.min(85f, pilotOrbitPitch + dy * ORBIT_SENSITIVITY));
 			} else if (follow3D) {
 				// Orbit caméra autour de l'agent suivi (style Blender).
 				orbitYaw   += dx * ORBIT_SENSITIVITY;
@@ -3533,7 +3772,9 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 				// fractionnaire pour que les petits déplacements lents comptent
 				// (movingX/Y sont des cellules entières ; sans accumulateur, un drag
 				// lent arrondirait à 0 et ne bougerait pas). Souris gauche → +X
-				// (droite), souris bas → +Y (avance).
+				// (droite), souris bas → +Y (avance). En pilotage, quitte le suivi
+				// (sinon le recentrage de la frame annule le pan) ; t le reprend.
+				if (controllingAgent()) cameraFollow = false;
 				queuePan(-dx * PAN_SENSITIVITY, dy * PAN_SENSITIVITY);
 			} else {
 				// 3D libre : rotation FPS yaw + pitch.
@@ -3549,6 +3790,12 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 		 * applyPendingPan sur le thread de rendu (pas de modification en pleine
 		 * frame, pas d'arrondi). Partagé par le drag droit et Ctrl + drag gauche.
 		 */
+		/** Quitte le suivi avant un pan à la souris (jamais en pilotage 1re personne,
+		 *  où le pan est coupé). */
+		private void detachCameraForPan() {
+			cameraFollow = false;
+		}
+
 		private void panFromDrag(int rdx, int rdy) {
 			float moveX, moveY;
 			if (VIEW_FROM_ABOVE) {
@@ -3606,7 +3853,7 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 		 *  remplace le mouse-look (curseur non verrouillable sur WSLg). Tourne le
 		 *  yaw (rotateX) tant qu'une touche est tenue. */
 		private void applyKeyboardTurn(double dt) {
-			if (!firstPersonControl()) return;
+			if (!pilotCamera3D()) return;
 			int dir = (inputHandler.isHeld(input.GameAction.TURN_CAM_RIGHT) ? 1 : 0)
 					- (inputHandler.isHeld(input.GameAction.TURN_CAM_LEFT) ? 1 : 0);
 			if (dir != 0) rotateX += dir * KEY_TURN_DEG_PER_SEC * (float) dt;
@@ -3767,7 +4014,8 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 				return;
 			}
 
-			boolean follow3D = !VIEW_FROM_ABOVE && cameraFollow && selectedAgent != null;
+			// Pilotage 3D : la caméra 3e personne recule par orbitRadius, suivi ou non.
+			boolean follow3D = (!VIEW_FROM_ABOVE && cameraFollow && selectedAgent != null) || pilotCamera3D();
 			if (VIEW_FROM_ABOVE) {
 				// Vue de dessus : la molette change SON PROPRE zoom (topDownViewCells),
 				// SANS toucher à la distance de vue 3D (config.viewDistanceCells).
@@ -4196,6 +4444,19 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
 						);
 				break;
 			case JUMP: break;   // reserve : mecanique de saut a venir
+			case PILOT_RECENTER:
+				cameraFollow = true;
+				break;
+			case PILOT_VIEW:
+				// 1re personne → 3e personne → vue de dessus → 1re personne.
+				cameraFollow = true;   // changer de vue recentre aussi sur l'agent (après un pan)
+				if (VIEW_FROM_ABOVE) { VIEW_FROM_ABOVE = false; pilotThirdPerson = false; }
+				else if (!pilotThirdPerson) pilotThirdPerson = true;
+				else { VIEW_FROM_ABOVE = true; pilotThirdPerson = false; }
+				hotbarToast = VIEW_FROM_ABOVE ? "Vue de dessus"
+						: pilotThirdPerson ? "Vue 3e personne" : "Vue 1re personne";
+				hotbarToastUntilMs = System.currentTimeMillis() + 900;
+				break;
 			case HOTBAR_1: case HOTBAR_2: case HOTBAR_3: case HOTBAR_4: case HOTBAR_5:
 			case HOTBAR_6: case HOTBAR_7: case HOTBAR_8: case HOTBAR_9:
 				triggerHotbarSlot(a.ordinal() - input.GameAction.HOTBAR_1.ordinal());

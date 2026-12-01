@@ -69,8 +69,19 @@ public final class KeyBindings {
         }
     }
 
+    /**
+     * Charge les bindings sauvegardés. Une action absente de la sauvegarde (ajoutée
+     * depuis) prend ses touches par défaut, sauf celles que le choix de l'utilisateur
+     * occupe déjà : touche d'une action sauvegardée du même contexte, ou touche
+     * qu'il a lui-même donnée (hors défauts) à une action d'un contexte que la
+     * nouvelle masquerait (PILOTAGE masque SIMULATION et GLOBAL, SIMULATION masque
+     * GLOBAL). La nouvelle action reste alors à assigner (onglet TOUCHES) plutôt que
+     * de masquer l'ancienne. Un masquage prévu par les défauts (v : VIEW_ABOVE hors
+     * pilotage, PILOT_VIEW en pilotage) est gardé.
+     */
     public void readFrom(java.util.Properties p) {
         resetDefaults();
+        java.util.Set<GameAction> loaded = java.util.EnumSet.noneOf(GameAction.class);
         for (String name : p.stringPropertyNames()) {
             if (!name.startsWith("key.")) continue;
             GameAction a;
@@ -81,7 +92,23 @@ public final class KeyBindings {
             if (!v.isEmpty())
                 for (String s : v.split(",")) try { l.add(Integer.parseInt(s.trim())); } catch (NumberFormatException ignore) {}
             keys.put(a, l);
+            loaded.add(a);
         }
+        if (loaded.isEmpty()) return;
+        for (GameAction a : GameAction.values()) {
+            if (loaded.contains(a)) continue;
+            for (GameAction b : loaded) {
+                if (b.context == a.context) keys.get(a).removeAll(keys.get(b));
+                else if (b.context.ordinal() < a.context.ordinal())   // b masqué par a
+                    for (int k : keys.get(b))
+                        if (!isDefaultKey(b, k)) keys.get(a).remove((Integer) k);
+            }
+        }
+    }
+
+    private static boolean isDefaultKey(GameAction a, int keyCode) {
+        for (int k : a.defaultKeys) if (k == keyCode) return true;
+        return false;
     }
 
     private GameAction lookup(int keyCode, KeyContext ctx) {

@@ -1482,6 +1482,120 @@ public class Agent extends UniqueDynamicObject{
 	 */
 	public void updateRenderPose(World myWorld, double now, boolean smooth,
 			float normalizeHeight, double maxTurnDegPerTick) {
+		updateRenderPose(myWorld, now, smooth, normalizeHeight, maxTurnDegPerTick, 0, false, 0);
+	}
+
+	/**
+	 * Animation du squelette (rendu seul, jamais lue par l'IA) : créée au premier
+	 * rendu où {@link #animModel()} est chargé et porte un squelette avec les clips
+	 * voulus ; reste null sinon (humain, ours, mouton sans rig, tests sans GL).
+	 */
+	public graphics.AgentAnimator anim;
+	private boolean animResolved = false;
+	/** Vrai si la frame en cours dessine la pose animée (sinon la display list de repos). */
+	private boolean renderAnimated = false;
+
+	/** Modèle GLB de l'espèce, pour l'animation ; null si l'espèce n'en a pas. */
+	protected loader.GLBModel animModel() { return null; }
+
+	/** Table du rig de l'espèce (clips de locomotion, foulées, hanche) ; null sans animation. */
+	protected graphics.AgentAnimator.GaitRig animRig() { return null; }
+
+	/**
+	 * La frame en cours dessine {@link #anim} (interrupteur et squelette présents, et
+	 * agent assez grand à l'écran, ou en plein fondu vers le repos).
+	 */
+	public boolean renderAnimated() { return renderAnimated; }
+
+	/** Échelle du modèle GLB en demi-cases par unité du modèle ({@code displaySize} 1) ; 0 sans GLB. */
+	protected float modelScaleFactor() { return 0f; }
+
+	/** Échelle du modèle GLB rendu, en unités monde par unité du modèle (taille individuelle comprise). */
+	public float renderModelScale(float lenX) {
+		return Math.abs(lenX) * modelScaleFactor() * (float) displaySize();
+	}
+
+	/**
+	 * Niveau de détail de l'animation (rendu seul), d'après la taille du modèle à
+	 * l'écran en pixels : sous {@code lodPx}, fondu vers la pose de repos puis display
+	 * list (hystérésis : {@link graphics.AgentAnimator#nearDetail}) ; {@code lodPx ≤ 0}
+	 * : toujours animé. Effet aux frames suivantes ; sans animateur, ne fait rien.
+	 */
+	public void setRenderDetail(double px, double lodPx) {
+		if (anim == null) return;
+		boolean back = anim.offScreen();
+		anim.setDetailNear(graphics.AgentAnimator.nearDetail(anim.detailNear(), px, lodPx));
+		if (back && lastAnimate && !anim.atRest()) {
+			// Revenu à l'écran après updateRenderPose de la frame : pose et inclinaison
+			// de cette frame, sinon il serait dessiné une frame au repos, à plat.
+			anim.refreshPose();
+			renderAnimated = true;
+			if (lastTiltWorld != null) updateTilt(lastTiltWorld, lastTiltNow, lastTiltWanted, lastTiltCell);
+		}
+	}
+
+	/** Arguments de la dernière inclinaison voulue (updateRenderPose), pour le retour à l'écran. */
+	private World lastTiltWorld;
+	private double lastTiltNow, lastTiltCell;
+	private boolean lastTiltWanted, lastAnimate;
+
+	/**
+	 * Agent hors de l'écran cette frame (culling) : au repos tout de suite, sans pose
+	 * ni inclinaison à calculer tant qu'il n'est pas redessiné (voir
+	 * {@link graphics.AgentAnimator#setOffScreen()}).
+	 */
+	public void setRenderOffScreen() {
+		if (anim != null) anim.setOffScreen();
+	}
+
+	/**
+	 * Comme {@link #updateRenderPose(World, double, boolean, float, double)}, puis
+	 * avance l'animation si {@code animate} : temps {@code Δnow / ticksPerSecond} ;
+	 * idle et cadence sur la vitesse rendue de {@link #motion} (vitesse du dernier
+	 * tour sans lissage), allure sur la vitesse effective du dernier tour en mouvement.
+	 * @param cadenceCapHz plafond de cadence des foulées, 0 = aucun
+	 */
+	public void updateRenderPose(World myWorld, double now, boolean smooth,
+			float normalizeHeight, double maxTurnDegPerTick, double ticksPerSecond, boolean animate,
+			double cadenceCapHz) {
+		updateRenderPose(myWorld, now, smooth, normalizeHeight, maxTurnDegPerTick, ticksPerSecond,
+				animate, cadenceCapHz, 0);
+	}
+
+	/**
+	 * Comme {@link #updateRenderPose(World, double, boolean, float, double, double, boolean, double)},
+	 * plus l'inclinaison sur la pente ({@link #tiltsOnSlope()}) quand la pose est lissée
+	 * et l'animation allumée ; sinon à plat, comme le rendu d'avant.
+	 * @param cellSize taille d'une case en unités monde ({@code Landscape.stepX}) ; 0 = à plat
+	 */
+	public void updateRenderPose(World myWorld, double now, boolean smooth,
+			float normalizeHeight, double maxTurnDegPerTick, double ticksPerSecond, boolean animate,
+			double cadenceCapHz, double cellSize) {
+		computeRenderPose(myWorld, now, smooth, normalizeHeight, maxTurnDegPerTick);
+		// Au repos (détail faible), plus d'inclinaison : à plat, comme la display list.
+		boolean tiltWanted = smooth && animate && cellSize > 0 && tiltsOnSlope();
+		lastTiltWorld = myWorld;
+		lastTiltNow = now;
+		lastTiltCell = cellSize;
+		lastTiltWanted = tiltWanted;
+		lastAnimate = animate;
+		updateTilt(myWorld, now, tiltWanted && (anim == null || !anim.atRest()), cellSize);
+		renderAnimated = false;
+		if (!animate) return;
+		if (!animResolved) {
+			loader.GLBModel m = animModel();
+			if (m == null) return;   // modèle pas encore chargé : on réessaiera
+			anim = graphics.AgentAnimator.create(m.getSkeleton(), m.getClips(), animRig(), agentId);
+			animResolved = true;
+		}
+		if (anim == null) return;
+		double speed = smooth ? motion.renderSpeed() : motion.lastStepSpeed(now);
+		anim.advance(now, ticksPerSecond, speed, motion.lastMovingStepSpeed(), displaySize(), cadenceCapHz);
+		renderAnimated = !anim.atRest();
+	}
+
+	private void computeRenderPose(World myWorld, double now, boolean smooth,
+			float normalizeHeight, double maxTurnDegPerTick) {
 		int w = myWorld.getWidth(), h = myWorld.getHeight();
 		double[] u = getLastUnit();
 		renderPoseSet = true;
@@ -1512,6 +1626,50 @@ public class Agent extends UniqueDynamicObject{
 				computeAgentAltitude(myWorld, Math.floorMod(cx, w), Math.floorMod(cy, h), normalizeHeight));
 		renderHeadX = motion.headingX();
 		renderHeadY = motion.headingY();
+	}
+
+	// ── Inclinaison sur la pente (rendu seul) : tangage le long du cap, roulis en travers ──
+	private graphics.SlopeTilt tilt;
+	private boolean tiltActive = false;
+	private final double[] tiltTarget = new double[2];
+
+	/** L'espèce s'incline sur la pente (quadrupèdes GLB : loup, mouton). */
+	protected boolean tiltsOnSlope() { return false; }
+
+	private void updateTilt(World myWorld, double now, boolean on, double cellSize) {
+		if (!on) {
+			if (tilt != null) tilt.reset();
+			tiltActive = false;
+			return;
+		}
+		if (tilt == null) tilt = new graphics.SlopeTilt();
+		int w = myWorld.getWidth(), h = myWorld.getHeight();
+		graphics.SlopeTilt.target(renderX, renderY, renderHeadX, renderHeadY, renderAlt, cellSize,
+				(cx, cy) -> computeAgentAltitude(myWorld, Math.floorMod(cx, w), Math.floorMod(cy, h), 0f),
+				tiltTarget);
+		tilt.update(now, tiltTarget[0], tiltTarget[1], graphics.SlopeTilt.DEFAULT_MAX_DEG_PER_TICK);
+		tiltActive = true;
+	}
+
+	/**
+	 * Tangage rendu, degrés : positif = museau levé (montée) ; 0 à plat, dans l'eau ou
+	 * sans inclinaison. Suit le fondu du niveau de détail (× poids de l'animation).
+	 */
+	public double renderPitchDeg() { return tiltActive ? tilt.pitchDeg() * tiltWeight() : 0; }
+	/** Roulis rendu, degrés : positif = flanc droit (à droite du cap) plus haut. */
+	public double renderRollDeg() { return tiltActive ? tilt.rollDeg() * tiltWeight() : 0; }
+	private double tiltWeight() { return anim != null ? anim.detailWeight() : 1.0; }
+
+	/**
+	 * Incline le modèle déjà tourné sur son cap (forward −Y, droite −X, haut +Z) :
+	 * museau levé de {@link #renderPitchDeg()}, flanc droit levé de
+	 * {@link #renderRollDeg()}. À appeler entre la rotation Z et l'échelle ; sans
+	 * appel GL si les deux angles sont nuls (rendu inchangé à plat).
+	 */
+	public void applyRenderTilt(GL2 gl) {
+		double p = renderPitchDeg(), r = renderRollDeg();
+		if (p != 0) gl.glRotatef((float) -p, 1f, 0f, 0f);   // y=−1 (museau) monte de sin p
+		if (r != 0) gl.glRotatef((float) r, 0f, 1f, 0f);    // x=−1 (droite) monte de sin r
 	}
 
 	/** Position rendue en cases, dans [0, largeur) (case entière sans pose calculée). */

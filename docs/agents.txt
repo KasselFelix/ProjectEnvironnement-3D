@@ -273,6 +273,64 @@ camera-picking.txt, section 3.4). Il n'est jamais lu par l'IA : la
 simulation reste strictement identique, case par case, avec ou sans
 lissage.
 
+--- 4.8 Allures, foulée et pente au rendu (2026-12-01) ---
+
+Le loup et le mouton portent un squelette et quatre clips : `idle`, `walk`,
+`trot` et `gallop` (le bond, chez le mouton). Le chargement et le dessin sont
+décrits dans modeles-3d.txt (sections 4.7 et 4.8) ; cette section explique
+COMMENT un agent choisit son clip. Tout se passe au rendu, dans
+`graphics.AgentAnimator` (un par agent, champ `Agent.anim`, créé au premier
+rendu si le modèle a un squelette, nul pour l'Humain et l'Ours) : l'IA ne lit
+jamais l'animation et la simulation reste la même avec ou sans elle.
+
+**L'allure suit la vitesse, pas l'état.** Un loup en état de chasse peut être
+ralenti par la pente, l'eau, le froid ou le vent : il serait faux de le faire
+galoper sur place. L'allure est donc choisie sur la vitesse EFFECTIVE du
+dernier tour où l'agent a bougé (distance parcourue / durée du tour, lue dans
+le journal de `MotionTrack`), pénalités comprises. Pour comparer des animaux de
+tailles différentes, on utilise, comme les biologistes, le nombre de Froude :
+
+    Fr = v² / (g · h)
+
+avec v la vitesse (cases par seconde), h la hauteur de hanche à l'échelle de
+l'agent et g une gravité calée sur le loup (74 cases/s²). Chez les mammifères
+réels, le passage du pas au trot se fait vers Fr ≈ 0,5 et celui du trot au
+galop vers Fr ≈ 2 à 3 (Alexander et Jayes) : `GaitSelector` prend 0,5 et 2,5
+pour le loup. Le mouton, dont la hanche est courte, prend 0,5 et 1,5 : avec les
+seuils du loup, sa course tombait au trot. Une hystérésis de ±15 % autour de chaque
+seuil évite qu'un agent à vitesse limite ne batte d'une allure à l'autre.
+
+**Fondus sans saut.** Passer d'une allure à l'autre se fait par un fondu de
+0,25 s ; une allure ne se saute pas (du pas au galop, l'animateur passe par le
+trot). Sous une petite vitesse rendue, l'agent revient à `idle`, mais seulement
+quand le pas en cours est fini.
+
+**Foulée calée sur le sol.** Tous les clips de locomotion partagent une même
+phase (0 = contact de la patte arrière gauche), si bien qu'un fondu mélange
+deux poses au même instant de la foulée. Cette phase avance de
+
+    cadence = vitesse rendue / (foulée × échelle de l'agent)
+
+cycles par seconde, la foulée étant la distance que parcourt le corps en un
+cycle, mesurée dans Blender. Une patte au sol recule alors exactement à la
+vitesse du sol : aucun glissement. Le jeu va cependant vite pour des pattes de
+« chibi » : sans limite, le trot battrait à 4 à 7 Hz, d'aspect dessin animé. Un
+plafond de cadence (`SimulationConfig.animCadenceMaxHz`, 1,5 Hz par défaut,
+réglable dans PARAMS → TEMPS, 0 = aucun) ralentit les pattes au prix d'un léger
+glissement, compromis jugé en jeu.
+
+**Temps de l'animation.** Il suit le temps RENDU (et non le temps réel) : figé
+en pause, huit fois plus rapide en accéléré. La phase initiale de chaque agent
+est tirée de son identifiant, pour que deux loups ne battent pas à l'unisson.
+
+**Inclinaison sur la pente.** `graphics.SlopeTilt` lit l'altitude rendue une
+demi-case devant et derrière l'agent (le long de son cap), puis à sa gauche et à
+sa droite : le corps se penche museau levé en montée (tangage) et sur le flanc
+le plus bas (roulis), dans la limite de ±25°, et tourne d'au plus 6° par tick
+pour ne pas sursauter d'une case à l'autre. Dans l'eau (surface plate), en vue
+de dessus, et quand l'animation est coupée ou au repos (niveau de détail), le
+corps reste à plat.
+
 
 ================================================================================
 5. TEST
@@ -305,6 +363,18 @@ Cette couche est couverte par plusieurs tests JUnit déterministes :
     test/src/agents/ControlledActionsTest.java  agent piloté : pas < trot < sprint,
                                              diagonale aussi rapide que la ligne
                                              droite à 10 % près
+    test/src/graphics/GaitSelectorTest.java  nombre de Froude, hystérésis aux
+                                             seuils, plusieurs allures d'un coup
+    test/src/graphics/AgentAnimatorTest.java idle ↔ locomotion avec fondu, pas →
+                                             trot → galop sans saut, allure sur la
+                                             vitesse effective, cadence et plafond,
+                                             pause, niveau de détail
+    test/src/agents/LoupGaitTest.java        pas, trot et galop aux vitesses par
+    test/src/agents/MoutonGaitTest.java      défaut de chaque espèce (bond du
+                                             mouton à la course, sur le vrai GLB)
+    test/src/graphics/SlopeTiltTest.java     angle d'une pente connue, roulis,
+    test/src/agents/AgentSlopeTiltTest.java  plat et eau à zéro, rotation bornée,
+                                             Humain à plat
 
 Le pattern de test est uniforme et réutilisable :
 
@@ -331,8 +401,10 @@ divergent, c'est le signe qu'un paramètre est mal calibré.
 Une fois la simulation lancée, on observe :
 
     * Des agents distincts visuellement sur la carte : Loup et Mouton sont
-      rendus par des modèles 3D texturés (meshes GLB, cf. modeles-3d.txt),
-      l'Humain par une géométrie simple.
+      rendus par des modèles 3D texturés et animés (meshes GLB, cf.
+      modeles-3d.txt), l'Humain par une géométrie simple. Un mouton qui fuit
+      passe du pas au trot puis au bond ; un loup ralenti par une côte repasse
+      au trot en se penchant dans la pente.
     * Des Loups qui convergent vers les zones où ils détectent des Moutons et
       les poursuivent ; affamés ils sprintent pour tuer, repus la nuit ils ne
       font que disperser le troupeau au trot.
@@ -402,6 +474,15 @@ Idées d'extensions classées par effort estimé.
       populations), pas en test unitaire.
 
 --- Moyen terme ---
+
+    * [RÉALISÉ 2026-12-01] Allures animées du Loup et du Mouton : pas, trot et
+      galop (bond du mouton) choisis par le nombre de Froude sur la vitesse
+      effective, foulée calée sur le sol, inclinaison sur la pente (section
+      4.8). `graphics.GaitSelector`, `graphics.AgentAnimator`,
+      `graphics.SlopeTilt`. Tests : `GaitSelectorTest`, `AgentAnimatorTest`,
+      `LoupGaitTest`, `MoutonGaitTest`, `SlopeTiltTest`, `AgentSlopeTiltTest`.
+      RESTE : la nage (aujourd'hui, un agent dans l'eau marche à plat) et des
+      clips propres à manger, hurler, se reposer et mourir.
 
     * [RÉALISÉ 2026-06-05, volet Mouton] Reproduction sexuée — la reproduction du
       Mouton exige désormais un congénère vivant à portée (`hasReproPartnerNearby`,

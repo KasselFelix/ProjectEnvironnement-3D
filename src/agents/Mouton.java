@@ -29,6 +29,16 @@ public class Mouton extends Agent {
 		} catch (Exception e) {
 			System.out.println("[Mouton] erreur chargement GLB: " + e.getMessage());
 			e.printStackTrace();
+			return;
+		}
+		// Cache de poses : idle et allures cuites en display lists (skinning direct
+		// pendant les fondus seulement). Un échec ici laisse le modèle en service,
+		// skinné à chaque frame (GLBModel.bakePoseCache libère ce qu'il a créé).
+		try {
+			loader.AnimationClip idle = moutonModel.getClip("idle");
+			moutonModel.bakePoseCache(gl, graphics.AgentAnimator.cachePhases(RIG, idle != null ? idle.duration : 0));
+		} catch (RuntimeException e) {
+			System.out.println("[Mouton] cache de poses non cuit, skinning à chaque frame : " + e.getMessage());
 		}
 	}
 
@@ -38,6 +48,39 @@ public class Mouton extends Agent {
 	/** GLB planté au coin de case ; sans modèle, cube de repli centré. */
 	@Override
 	public boolean renderAnchoredAtCorner() { return moutonModel != null; }
+
+	/** Le mouton s'incline sur la pente (tangage et roulis rendus). */
+	@Override
+	protected boolean tiltsOnSlope() { return true; }
+
+	/** Modèle animé (squelette et clips idle, walk, trot, gallop en bond). */
+	@Override
+	protected GLBModel animModel() { return moutonModel; }
+
+	/** Échelle du modèle : 1,5 demi-case par unité (le loup, prédateur, est à 2,0). */
+	@Override
+	protected float modelScaleFactor() { return 1.5f; }
+
+	/**
+	 * Seuils de Froude du mouton (pas → trot, trot → bond) : plus bas que ceux du
+	 * loup, car sa hanche est courte (0,34 × 0,75 case) et sa course (9) doit bondir.
+	 * À {@code displaySize} 1 et 20 Hz : marche 1,43 case/s (Froude 0,11), course
+	 * 6,67 (2,36), demi-course de l'épuisement 3,33 (0,59, trot). Avec les seuils
+	 * du loup (0,5 et 2,5), la course tombait au trot, dans la bande d'hystérésis.
+	 */
+	public static final double[] GAIT_THRESHOLDS = { 0.5, 1.5 };
+
+	/**
+	 * Rig du mouton (lot 9 du chantier squelette et allures) : modèle à l'échelle
+	 * 0,75 du loup (1,5 contre 2,0), hanche à 0,34, foulées mesurées dans Blender
+	 * (pas 0,184, trot 0,300, bond 0,400, unités du modèle).
+	 */
+	public static final graphics.AgentAnimator.GaitRig RIG = new graphics.AgentAnimator.GaitRig(
+			0.75, 0.34, new String[] { "walk", "trot", "gallop" },
+			new double[] { 0.184, 0.300, 0.400 }, GAIT_THRESHOLDS);
+
+	@Override
+	protected graphics.AgentAnimator.GaitRig animRig() { return RIG; }
 
 	/**
 	 * Rend un mouton via la display list GLB. À appeler HORS d'un glBegin.
@@ -67,7 +110,7 @@ public class Mouton extends Agent {
 		float px = offset + x2 * stepX - lenX;
 		float py = offset + y2 * stepY - lenY;
 		// Taille individuelle (§ 10.2) : trait héritable × croissance (âge) × Force.
-		float scale = Math.abs(lenX) * 1.5f * (float) m.displaySize();
+		float scale = m.renderModelScale(lenX);
 
 		// Rotation Z pour aligner −Y modèle (forward) vers (udx, udy) monde.
 		// Forward modèle = (0, −1), cible monde = (udx, udy).
@@ -77,8 +120,10 @@ public class Mouton extends Agent {
 		gl.glPushMatrix();
 		gl.glTranslatef(px, py, altitude);
 		gl.glRotatef(angleZdeg, 0f, 0f, 1f);
+		m.applyRenderTilt(gl);   // pente : tangage et roulis (0 à plat, dans l'eau, anim=false)
 		gl.glScalef(scale, scale, scale);
-		moutonModel.opengldraw(gl, dayFactor);
+		if (m.renderAnimated()) moutonModel.drawAnimated(gl, dayFactor, m.anim.pose(), m.anim.pureClip(), m.anim.purePhase());
+		else moutonModel.opengldraw(gl, dayFactor);   // -Dagents.anim=false ou détail faible : pose de repos
 		gl.glPopMatrix();
 	}
 

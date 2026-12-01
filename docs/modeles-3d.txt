@@ -6,8 +6,8 @@ Ce document explique comment les modèles 3D (Loup, Mouton, arbre) sont chargés
 depuis le disque et rendus dans la scène OpenGL : le format de fichier utilisé
 (GLB / glTF binaire), le loader maison qui le parse, la compilation en display
 list, la gestion des matériaux (texture ou couleur plate) et de l'éclairage
-jour/nuit, ainsi que la convention d'export Blender à respecter pour tout
-nouveau mesh.
+jour/nuit, la convention d'export Blender à respecter pour tout nouveau
+mesh, et enfin l'animation par squelette du loup et du mouton (skinning).
 
 
 ================================================================================
@@ -22,8 +22,14 @@ textures).
 
 Le chargement est assuré par un loader maison, sans aucune dépendance externe :
 
-    src/loader/GLBModel.java   — parser glTF binaire + compilation OpenGL
-    src/loader/MiniJson.java   — parser JSON minimal (le chunk JSON du GLB)
+    src/loader/GLBData.java       — lecture du glTF binaire, sans OpenGL
+    src/loader/GLBModel.java      — compilation OpenGL et dessin
+    src/loader/MiniJson.java      — parser JSON minimal (le chunk JSON du GLB)
+    src/loader/Skeleton.java      — squelette (os, parents, matrices)
+    src/loader/AnimationClip.java — clips d'animation (images clés)
+    src/loader/Pose.java          — pose d'un squelette, mélange de poses
+    src/loader/Skinner.java       — déformation des sommets par les os
+    src/loader/PoseCache.java     — poses précalculées (voir 4.8)
 
 Ce choix « fait maison » est imposé par une contrainte du projet : on reste sur
 les 8 jars de JOGL 2.0-b66 (voir le README / CLAUDE.md pour la raison — la
@@ -80,17 +86,24 @@ display list ouvre lui-même ses `glBegin`). Un frustum culling par agent
 
 --- 3.2 Pourquoi une display list ? ---
 
-La géométrie d'un mesh est figée (pas d'animation de sommets). On la compile
+La géométrie d'un mesh au repos est figée. On la compile
 donc UNE fois en display list dans le constructeur ; ensuite chaque frame se
 contente d'un `glCallList`, qui rejoue la liste pré-compilée côté pilote — bien
 plus rapide que ré-émettre tous les triangles à la main, et sans re-parser le
 fichier. Sur OpenGL fixe (la pipeline utilisée ici), c'est le mécanisme de
 batch le plus simple et le plus efficace.
 
+Le loup et le mouton s'animent pourtant (section 4.7) : leur display list reste
+celle de la pose de REPOS, dessinée quand l'animation est coupée ou quand
+l'agent est trop petit à l'écran pour qu'on distingue ses pattes. Les poses
+animées passent par un autre chemin, décrit en 4.7 et 4.8.
+
 --- 3.3 Les modèles actuels ---
 
-    models/Mouton_chibi.glb   mouton stylisé « chibi », texturé (~10 000 faces)
-    models/Loup_chibi.glb     loup stylisé, texturé (~1 000 faces)
+    models/Mouton_chibi.glb   mouton stylisé « chibi », texturé (~10 000 faces),
+                              squelette de 22 os, 4 clips d'animation
+    models/Loup_chibi.glb     loup stylisé, texturé (~1 000 faces),
+                              squelette de 22 os, 4 clips d'animation
     models/arbre.glb          sapin low-poly, couleurs plates (~500 faces)
 
 Tous les `.glb` sont chargés relativement au répertoire courant ; les scripts
@@ -208,20 +221,129 @@ correction d'orientation se fait à l'export, jamais dans le code.
       yaw aléatoire mais déterministe calculé en coordonnées MONDE (donc stable
       quand la caméra se déplace). `emissionLevel` = 0.
 
+--- 4.7 Squelette et skinning (2026-12-01) ---
+
+Un modèle figé fait glisser l'animal comme une statue. Le glTF prévoit pour
+cela un SQUELETTE : une hiérarchie d'os (hanches, dos, cou, tête, queue, trois
+os par patte), une liste d'os par sommet (`JOINTS_0`, jusqu'à 4 os) avec leurs
+poids (`WEIGHTS_0`, de somme 1), et des clips d'animation qui donnent, au fil
+du temps, la rotation, la translation et l'échelle de chaque os. Déformer les
+sommets par les os s'appelle le SKINNING.
+
+**Lecture sans OpenGL.** `GLBData` lit tout le fichier sans contexte GL :
+géométrie, matériaux, `skins[0]` et `animations`. `GLBModel` n'en tire que ses
+objets OpenGL, ce qui rend le loader testable (section 5). Quelques règles du
+format comptent ici :
+
+    * la transformation globale d'un os est le produit de celles de ses
+      ancêtres ; le nœud qui porte le mesh, lui, est ignoré (règle glTF d'un
+      mesh skinné) ;
+    * les clips sont interpolés en LINEAR (rotations par slerp, au plus court
+      chemin) ou en STEP (valeur constante jusqu'à la clé suivante) ; le mode
+      CUBICSPLINE est refusé avec un message clair, nos exports n'en
+      produisant pas ;
+    * à la pose de repos, la matrice de skin de chaque os (globale × inverse
+      de la matrice de liaison) vaut l'identité : le mesh skinné au repos
+      coïncide exactement avec la display list.
+
+**Pose et mélange.** Une `Pose` stocke, pour chaque os, une translation, une
+rotation (quaternion) et une échelle LOCALES. Mélanger deux poses (passer de la
+marche au trot, par exemple) se fait sur ces composantes : interpolation
+linéaire des translations et des échelles, slerp des rotations. Mélanger les
+matrices directement aurait cisaillé le mesh pendant le fondu.
+
+**Skinning CPU.** Le pipeline fixe d'OpenGL ne sait pas déformer des sommets
+(il faudrait un shader, que le projet s'interdit avec JOGL b66). `Skinner` le
+fait donc en Java : chaque sommet est la somme pondérée de sa position
+transformée par ses 4 os au plus, et de même pour sa normale. Les tableaux sont
+alloués une fois : aucune allocation par frame. `GLBModel.drawSkinned` envoie
+ensuite le résultat par vertex arrays côté client (comme `TerrainMesh`), avec
+exactement les mêmes états OpenGL que la display list (culling, éclairage double
+face, texture modulée, émission jour/nuit).
+
+**Rig dans Blender.** Les GLB d'origine, issus d'image-to-3D, n'avaient ni os ni
+poids. Le squelette a été posé par script d'après les mesures du mesh, les poids
+calculés sur une copie remaillée puis transférés au vrai mesh (le calcul
+automatique échouait sur ces meshes non fermés), puis retouchés par endroits :
+chez le mouton, une boule de laine sur de courts moignons, les os des pattes ne
+tiennent que les moignons, les cornes et les sabots restent rigides et la queue
+ne prend que son toupet. Les sommets dupliqués par les coutures de texture
+reçoivent des poids identiques, faute de quoi le mesh se fendrait en bougeant.
+Géométrie, UV et texture sont restées identiques à l'octet près (vérifié par un
+outil de comparaison des deux GLB).
+
+Les clips `idle` (respiration, tête), `walk`, `trot` et `gallop` sont joués SUR
+PLACE (le déplacement vient de la simulation) et en boucle, la phase 0 étant le
+contact au sol de la patte arrière gauche. Les pattes suivent des cibles
+calculées selon les allures décrites par Hildebrand : pas latéral, trot en
+diagonale, galop rotatoire du loup, bond du mouton. La convention d'export de
+4.5 vaut toujours, avec en plus : skin exporté, os de déformation seuls, un clip
+nommé par allure, échantillonné en LINEAR.
+
+--- 4.8 Coût et niveau de détail ---
+
+Skinner les 7 763 sommets du mouton coûte de l'ordre de 0,15 ms en Java ; vingt
+moutons skinnés à chaque frame mangeraient une bonne part du budget. Deux
+mécanismes contiennent ce coût.
+
+**Cache de poses.** Au chargement, `GLBModel.bakePoseCache` cuit chaque clip
+en display lists à des phases fixes (32 par cycle pour la marche, le trot et le
+galop, 24 par seconde pour `idle`) : 192 poses pour le mouton, en moins d'une
+demi-seconde. Tant qu'un agent joue un clip seul, `drawAnimated` rejoue la
+phase cuite la plus proche, sans aucun calcul ; le skinning direct ne sert que
+pendant les fondus d'une allure à l'autre. L'écart introduit reste sous une
+demi-phase (moins de 3 % de la longueur du corps au bout d'une patte).
+
+**Niveau de détail.** Un animal qui ne mesure que quelques pixels n'a pas
+besoin de bouger les pattes. `Landscape.updateAgentDetail` estime la taille du
+modèle à l'écran (projection d'une unité du modèle depuis le point du culling) :
+sous le seuil `animLodPx` (30 pixels par défaut, réglable dans PARAMS → TEMPS),
+l'animateur se fond en 0,25 s vers la pose de repos, puis le dessin rejoue la
+display list de repos, sans pose ni skinning. Une hystérésis de 20 % évite le
+battement autour du seuil. Ce critère en pixels vaut aussi en vue de dessus ou
+au zoom, contrairement à une distance en cases.
+
+**Interrupteurs.** `-Dagents.anim=false` coupe l'animation (rendu d'avant le
+squelette) ; `-Dagents.poseCache=false` force le skinning à chaque frame. La
+mesure `-Dautoshot=perf` rapporte les sommets skinnés, le temps de skinning, les
+sommets rejoués depuis le cache et le nombre d'agents animés ou au repos ;
+`-Dperf.follow=loup|mouton` y suit une meute ou un troupeau regroupés.
+
 
 ================================================================================
 5. TEST
 ================================================================================
 
-Le loader dépend d'un contexte OpenGL (création de display list, upload de
-texture), il n'a donc pas de test unitaire isolé. La vérification se fait en
-exécutant `./run.sh` et en observant que les moutons, loups et arbres sont
-correctement texturés, orientés (face dans le sens de la marche) et éclairés.
+Depuis la séparation de la lecture (`GLBData`, sans OpenGL), le loader a ses
+tests JUnit, sur les vrais fichiers du dossier `models/` :
+
+    test/src/loader/GLBDataModelsTest.java   mesh du loup inchangé ; squelettes
+                                             du loup et du mouton ; poids
+                                             normalisés sur 4 os ; matrices de
+                                             skin identité au repos ; clips
+                                             bouclés et sur place ; arbre sans
+                                             squelette
+    test/src/loader/GLBDataSkinTest.java     GLB synthétique : parents, clip STEP,
+                                             CUBICSPLINE et canal hors squelette
+                                             refusés
+    test/src/loader/AnimationClipTest.java   interpolation LINEAR et STEP, slerp au
+                                             plus court, phase bouclée
+    test/src/loader/SkinnerTest.java         pose de repos = mesh inchangé, pattes
+                                             qui bougent à la marche, mélange en
+                                             composantes locales
+    test/src/loader/PoseCacheTest.java       pose cuite = pose skinnée à la même
+                                             phase, écart borné entre deux phases
+
+Le dessin, lui, dépend d'un contexte OpenGL : la vérification visuelle se fait
+en lançant le jeu et en observant que les moutons, loups et arbres sont
+correctement texturés, orientés (face dans le sens de la marche), éclairés et
+animés.
 
 À chaque chargement, `GLBModel` journalise en console un récapitulatif utile au
 diagnostic :
 
-    [GLBModel] models/Mouton_chibi.glb : N prim(s), T triangles, V vertices, bbox …
+    [GLBModel] models/Mouton_chibi.glb : N prim(s), T triangles, V vertices, bbox …, 22 os, 4 clip(s)
+    [GLBModel] cache de poses : 192 pose(s) (…), … ms
 
 Un nombre de triangles aberrant, une bbox dégénérée ou un message d'erreur de
 parsing y sont immédiatement visibles.
@@ -237,6 +359,13 @@ nuit avec le reste de la scène. La géométrie est compilée une fois par type 
 modèle puis rejouée via display list, et le frustum culling par agent limite le
 coût aux modèles réellement visibles à l'écran.
 
+Le loup et le mouton jouent leurs allures (pas, trot, galop ou bond) avec des
+fondus sans saut de pose, et respirent à l'arrêt. Sur la carte de mesure, le jeu
+tient 65,5 images par seconde en moyenne (54,8 exigés), et 60,8 en suivant un
+troupeau d'une vingtaine de moutons animés, soit 90 % de la référence prise avant
+leur animation (skinning : 0,6 à 0,9 ms par frame, le reste rejoué depuis le
+cache).
+
 
 ================================================================================
 7. AMÉLIORATIONS FUTURES
@@ -248,10 +377,18 @@ coût aux modèles réellement visibles à l'écran.
       espèce est déjà le cas (un `GLBModel` statique par classe) ; un vrai
       instancing GPU réduirait encore le coût avec de grandes populations.
     * Niveau de détail (LOD) : charger un mesh basse densité pour les agents
-      lointains, le mesh détaillé de près.
-    * Animation : un GLB peut porter un squelette (`skin`) et des animations.
-      Le loader ne gère aujourd'hui que des meshes statiques ; ajouter le
-      skinning permettrait des cycles de marche.
+      lointains, le mesh détaillé de près. Le niveau de détail de l'ANIMATION
+      existe (section 4.8) ; celui de la géométrie, non : les mesures n'en ont
+      pas montré le besoin.
+    * [RÉALISÉ 2026-12-01] Animation : un GLB peut porter un squelette (`skin`)
+      et des animations. `GLBData` lit squelette et clips (`Skeleton`,
+      `AnimationClip`), `Skinner` déforme les sommets, `GLBModel.drawSkinned` et
+      `drawAnimated` les dessinent, avec cache de poses et niveau de détail
+      (sections 4.7 et 4.8). Tests : `GLBDataModelsTest`, `GLBDataSkinTest`,
+      `AnimationClipTest`, `SkinnerTest`, `PoseCacheTest`. Les allures qui
+      pilotent ces clips sont décrites dans agents.txt (section 4.8).
+    * Animations des comportements : manger, hurler, se reposer et mourir
+      jouent encore `idle` ou la marche ; des clips dédiés restent à faire.
 
 --- Long terme ---
 

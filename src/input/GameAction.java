@@ -51,6 +51,10 @@ public enum GameAction {
     SPRINT     ("Sprinter (maintenu)", KeyContext.PILOTAGE, ActionType.HELD, KeyEvent.VK_SHIFT),
     WALK       ("Marcher (bascule)",   KeyContext.PILOTAGE, ActionType.TAP,  KeyEvent.VK_W),
     JUMP       ("Sauter (reserve)",    KeyContext.PILOTAGE, ActionType.TAP,  KeyEvent.VK_SPACE),
+    // Masque VIEW_ABOVE en pilotage : v fait tourner 1re personne → 3e personne → dessus.
+    PILOT_VIEW ("Vue 1re/3e pers./dessus", KeyContext.PILOTAGE, ActionType.TAP, KeyEvent.VK_V),
+    // Après un glisser de la carte, la caméra ne suit plus : t la ramène sur l'agent.
+    PILOT_RECENTER ("Recentrer sur l'agent", KeyContext.PILOTAGE, ActionType.TAP, KeyEvent.VK_T),
     // HOTBAR_1..HOTBAR_9 : DOIVENT rester consecutives (Landscape mappe via ordinal()).
     HOTBAR_1   ("Hotbar 1", KeyContext.PILOTAGE, ActionType.TAP, KeyEvent.VK_1),
     HOTBAR_2   ("Hotbar 2", KeyContext.PILOTAGE, ActionType.TAP, KeyEvent.VK_2),
