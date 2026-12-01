@@ -1522,8 +1522,22 @@ public class Agent extends UniqueDynamicObject{
 	 * : toujours animé. Effet aux frames suivantes ; sans animateur, ne fait rien.
 	 */
 	public void setRenderDetail(double px, double lodPx) {
-		if (anim != null) anim.setDetailNear(graphics.AgentAnimator.nearDetail(anim.detailNear(), px, lodPx));
+		if (anim == null) return;
+		boolean back = anim.offScreen();
+		anim.setDetailNear(graphics.AgentAnimator.nearDetail(anim.detailNear(), px, lodPx));
+		if (back && lastAnimate && !anim.atRest()) {
+			// Revenu à l'écran après updateRenderPose de la frame : pose et inclinaison
+			// de cette frame, sinon il serait dessiné une frame au repos, à plat.
+			anim.refreshPose();
+			renderAnimated = true;
+			if (lastTiltWorld != null) updateTilt(lastTiltWorld, lastTiltNow, lastTiltWanted, lastTiltCell);
+		}
 	}
+
+	/** Arguments de la dernière inclinaison voulue (updateRenderPose), pour le retour à l'écran. */
+	private World lastTiltWorld;
+	private double lastTiltNow, lastTiltCell;
+	private boolean lastTiltWanted, lastAnimate;
 
 	/**
 	 * Agent hors de l'écran cette frame (culling) : au repos tout de suite, sans pose
@@ -1559,8 +1573,13 @@ public class Agent extends UniqueDynamicObject{
 			double cadenceCapHz, double cellSize) {
 		computeRenderPose(myWorld, now, smooth, normalizeHeight, maxTurnDegPerTick);
 		// Au repos (détail faible), plus d'inclinaison : à plat, comme la display list.
-		updateTilt(myWorld, now, smooth && animate && cellSize > 0 && tiltsOnSlope()
-				&& (anim == null || !anim.atRest()), cellSize);
+		boolean tiltWanted = smooth && animate && cellSize > 0 && tiltsOnSlope();
+		lastTiltWorld = myWorld;
+		lastTiltNow = now;
+		lastTiltCell = cellSize;
+		lastTiltWanted = tiltWanted;
+		lastAnimate = animate;
+		updateTilt(myWorld, now, tiltWanted && (anim == null || !anim.atRest()), cellSize);
 		renderAnimated = false;
 		if (!animate) return;
 		if (!animResolved) {

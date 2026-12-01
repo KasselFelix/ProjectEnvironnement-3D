@@ -83,24 +83,43 @@ class GLBDataSkinTest {
 
     @Test
     void primitiveSansSkinAcoteDUnePrimitiveSkinnee() throws IOException {
-        GLBData d = GLBData.read(glb("STEP", 1, true));
+        GLBData d = GLBData.read(glb("STEP", 1, STATIQUE));
         assertEquals(2, d.primitives.size());
         assertNotNull(d.primitives.get(0).joints);
         assertNull(d.primitives.get(1).joints, "seconde primitive sans JOINTS_0");
         assertEquals(2, d.skeleton.jointCount());
     }
 
+    @Test
+    void primitiveSansIndex_sommetsDansLOrdre() throws IOException {
+        GLBData d = GLBData.read(glb("STEP", 1, "{\"attributes\":{\"POSITION\":0}}"));
+        assertArrayEquals(new int[] { 0, 1, 2 }, d.primitives.get(1).indices);
+    }
+
+    @Test
+    void morphTargets_ignoresSurUnMeshStatique_refusesSurUnMeshSkinne() throws IOException {
+        GLBData d = GLBData.read(glb("STEP", 1,
+                "{\"attributes\":{\"POSITION\":0},\"indices\":1,\"targets\":[{\"POSITION\":0}]}"));
+        assertEquals(3, d.primitives.get(1).positions.length / 3, "géométrie de base lue");
+        IOException ex = assertThrows(IOException.class, () -> GLBData.read(glb("STEP", 1,
+                "{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":2,\"WEIGHTS_0\":3},\"indices\":1,\"targets\":[{\"POSITION\":0}]}")));
+        assertTrue(ex.getMessage().contains("morph"), ex.getMessage());
+    }
+
     // === Fabrication du GLB ===
 
+    /** Seconde primitive : même triangle, sans skin. */
+    private static final String STATIQUE = "{\"attributes\":{\"POSITION\":0},\"indices\":1}";
+
     private static byte[] glb(String interpolation, int animNode) {
-        return glb(interpolation, animNode, false);
+        return glb(interpolation, animNode, null);
     }
 
     /**
      * GLB du schéma de la classe ; le clip « glisse » anime la translation du nœud
-     * {@code animNode}. {@code mixed} : une seconde primitive, même triangle, sans skin.
+     * {@code animNode}. {@code second} : JSON d'une seconde primitive, ou null.
      */
-    private static byte[] glb(String interpolation, int animNode, boolean mixed) {
+    private static byte[] glb(String interpolation, int animNode, String second) {
         ByteBuffer bin = ByteBuffer.allocate(240).order(ByteOrder.LITTLE_ENDIAN);
         // 0 : positions (3 × VEC3 float), 36 octets
         float[] pos = { 0, 0, 0, 1, 0, 0, 0, 1, 0 };
@@ -134,7 +153,7 @@ class GLBDataSkinTest {
                 + "{\"name\":\"mesh\",\"mesh\":0,\"skin\":0,\"translation\":[5,5,5]}],"
                 + "\"skins\":[{\"joints\":[2,1],\"inverseBindMatrices\":4}],"
                 + "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":2,\"WEIGHTS_0\":3},\"indices\":1}"
-                + (mixed ? ",{\"attributes\":{\"POSITION\":0},\"indices\":1}" : "") + "]}],"
+                + (second != null ? "," + second : "") + "]}],"
                 + "\"animations\":[{\"name\":\"glisse\",\"samplers\":[{\"input\":5,\"output\":6,\"interpolation\":\""
                 + interpolation + "\"}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":" + animNode
                 + ",\"path\":\"translation\"}}]}],"

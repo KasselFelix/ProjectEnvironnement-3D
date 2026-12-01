@@ -21,8 +21,11 @@ import java.util.Map;
  * UV, index U8/U16/U32, {@code baseColorFactor}, PNG de la
  * {@code baseColorTexture}), {@code JOINTS_0} (u8/u16) et {@code WEIGHTS_0}
  * (float ou entier normalisé), {@code skins[0]} ({@link Skeleton}) et les
- * {@code animations} ({@link AnimationClip}, LINEAR et STEP ; CUBICSPLINE et
- * morph targets refusés avec un message clair). Les transformations des nœuds ne
+ * {@code animations} ({@link AnimationClip}, LINEAR et STEP ; CUBICSPLINE refusé
+ * avec un message clair, comme les morph targets d'un mesh skinné ; ceux d'un mesh
+ * statique sont ignorés). Primitives sans index lues dans l'ordre des sommets ;
+ * entiers non normalisés (KHR_mesh_quantization) lus tels quels, sauf les poids.
+ * Les transformations des nœuds ne
  * servent qu'au squelette : le nœud du mesh est ignoré (règle glTF d'un mesh
  * skinné), et un mesh sans skin est lu tel quel, comme avant.
  */
@@ -72,7 +75,7 @@ public final class GLBData {
         }
         try {
             return read(out);
-        } catch (IOException ex) {
+        } catch (IOException | RuntimeException ex) {
             throw new IOException(path + " : " + ex.getMessage(), ex);
         }
     }
@@ -115,21 +118,29 @@ public final class GLBData {
         for (Object po : primitives) {
             Map<String, Object> prim = (Map<String, Object>) po;
             Map<String, Object> attrs = (Map<String, Object>) prim.get("attributes");
-            if (prim.containsKey("targets"))
-                throw new IOException("GLB: morph targets non gérés");
+            // Morph targets : ignorés sur un mesh statique (géométrie de base dessinée,
+            // comme l'ancien loader) ; refusés sur un mesh skinné, dont les clips
+            // pourraient les animer sans que le jeu sache les jouer.
+            if (prim.containsKey("targets") && attrs.containsKey("JOINTS_0"))
+                throw new IOException("GLB: morph targets sur un mesh skinné non gérés");
 
             Primitive p = new Primitive();
             p.positions = acc.floats(intOf(attrs, "POSITION"), 3);
             p.normals   = attrs.containsKey("NORMAL")     ? acc.floats(intOf(attrs, "NORMAL"), 3)     : null;
             p.uvs       = attrs.containsKey("TEXCOORD_0") ? acc.floats(intOf(attrs, "TEXCOORD_0"), 2) : null;
-            p.indices   = acc.indices(intOf(prim, "indices"));
+            // Sans index (permis par glTF) : sommets pris dans l'ordre, trois par triangle.
+            p.indices   = prim.containsKey("indices") ? acc.indices(intOf(prim, "indices"))
+                                                      : sequence(p.positions.length / 3);
             if (attrs.containsKey("JOINTS_1") || attrs.containsKey("WEIGHTS_1"))
                 throw new IOException("GLB: plus de 4 influences par sommet (JOINTS_1) non géré");
             if (attrs.containsKey("JOINTS_0") != attrs.containsKey("WEIGHTS_0"))
                 throw new IOException("GLB: JOINTS_0 sans WEIGHTS_0 (ou l'inverse)");
             if (attrs.containsKey("JOINTS_0")) {
                 p.joints  = acc.ints(intOf(attrs, "JOINTS_0"), 4);
-                p.weights = acc.floats(intOf(attrs, "WEIGHTS_0"), 4);
+                int wAcc = intOf(attrs, "WEIGHTS_0");
+                if (!acc.floatOrNormalized(wAcc))
+                    throw new IOException("GLB: WEIGHTS_0 en entiers non normalisés (interdit par glTF)");
+                p.weights = acc.floats(wAcc, 4);
                 skinned = true;
             }
 
@@ -189,6 +200,13 @@ public final class GLBData {
     }
 
     @SuppressWarnings("unchecked")
+    /** Index 0, 1, …, n − 1 (primitive sans index). */
+    static int[] sequence(int n) {
+        int[] out = new int[n];
+        for (int i = 0; i < n; i++) out[i] = i;
+        return out;
+    }
+
     static List<Object> listOf(Map<String, Object> root, String key) {
         Object v = root.get(key);
         return (v == null) ? null : (List<Object>) v;
@@ -211,6 +229,11 @@ public final class GLBData {
 
         @SuppressWarnings("unchecked")
         private Map<String, Object> acc(int i) { return (Map<String, Object>) accessors.get(i); }
+
+        /** Vrai si l'accessor est en float, ou en entiers normalisés. */
+        boolean floatOrNormalized(int accIdx) {
+            return componentType(accIdx) == 5126 || Boolean.TRUE.equals(acc(accIdx).get("normalized"));
+        }
 
         @SuppressWarnings("unchecked")
         private Map<String, Object> view(int i) { return (Map<String, Object>) bufferViews.get(i); }
@@ -262,8 +285,7 @@ public final class GLBData {
             int n = components(accIdx, expectedComponents);
             int count = count(accIdx), ct = componentType(accIdx);
             boolean normalized = Boolean.TRUE.equals(a.get("normalized"));
-            if (ct != 5126 && !normalized)
-                throw new IllegalStateException("GLB: accessor " + accIdx + " entier non normalisé là où un float est attendu");
+            // Entier non normalisé (KHR_mesh_quantization) : la valeur entière, telle quelle.
             float[] out = new float[count * n];
             ByteBuffer v = ByteBuffer.wrap(bin).order(ByteOrder.LITTLE_ENDIAN);
             int base = base(accIdx), stride = stride(accIdx, n * componentSize(ct)), cs = componentSize(ct);
@@ -273,10 +295,10 @@ public final class GLBData {
                     float f;
                     switch (ct) {
                         case 5126: f = v.getFloat(p); break;
-                        case 5121: f = (bin[p] & 0xFF) / 255f; break;
-                        case 5123: f = (v.getShort(p) & 0xFFFF) / 65535f; break;
-                        case 5120: f = Math.max(bin[p] / 127f, -1f); break;
-                        case 5122: f = Math.max(v.getShort(p) / 32767f, -1f); break;
+                        case 5121: f = normalized ? (bin[p] & 0xFF) / 255f : (bin[p] & 0xFF); break;
+                        case 5123: f = normalized ? (v.getShort(p) & 0xFFFF) / 65535f : (v.getShort(p) & 0xFFFF); break;
+                        case 5120: f = normalized ? Math.max(bin[p] / 127f, -1f) : bin[p]; break;
+                        case 5122: f = normalized ? Math.max(v.getShort(p) / 32767f, -1f) : v.getShort(p); break;
                         default: throw new IllegalStateException("GLB: componentType " + ct + " non normalisable");
                     }
                     out[i * n + c] = f;

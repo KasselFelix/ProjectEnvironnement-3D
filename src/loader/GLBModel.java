@@ -338,6 +338,9 @@ public final class GLBModel {
         int[] bases = new int[pc.clipCount()];
         Pose pose = new Pose(skeleton);
         StringBuilder detail = new StringBuilder();
+        // Erreurs GL d'avant la cuisson : vidées, pour ne lire ensuite que les nôtres.
+        for (int guard = 0; guard < 16 && gl.glGetError() != GL2.GL_NO_ERROR; guard++) { }
+        boolean listOpen = false;
         try {
             for (int i = 0; i < pc.clipCount(); i++) {
                 int n = pc.phases(i);
@@ -349,13 +352,21 @@ public final class GLBModel {
                     // Les états client (glEnableClientState, pointeurs) s'exécutent tout de
                     // suite pendant la compilation ; glDrawElements est compilé, tableaux lus.
                     gl.glNewList(bases[i] + k, GL2.GL_COMPILE);
+                    listOpen = true;
                     emitSkinnedArrays(gl);
                     gl.glEndList();
+                    listOpen = false;
+                    // Manque de mémoire à la compilation : aucune exception Java, la liste
+                    // serait vide et l'agent invisible. On le lit dans glGetError.
+                    if (gl.glGetError() == GL2.GL_OUT_OF_MEMORY)
+                        throw new IllegalStateException("GL_OUT_OF_MEMORY à la phase " + k + " de " + pc.clip(i).name);
                 }
                 detail.append(i == 0 ? "" : ", ").append(pc.clip(i).name).append(' ').append(n);
             }
         } catch (RuntimeException e) {
             // Le modèle reste bon : sans cache, drawAnimated skinne à chaque frame.
+            // Liste encore ouverte : la fermer, sinon la suite de la frame y serait compilée.
+            if (listOpen) gl.glEndList();
             for (int i = 0; i < bases.length; i++)
                 if (bases[i] != 0) gl.glDeleteLists(bases[i], pc.phases(i));
             System.out.println("[GLBModel] cache de poses non cuit (" + e.getMessage()

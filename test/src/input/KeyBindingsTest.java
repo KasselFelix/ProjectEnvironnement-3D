@@ -76,6 +76,25 @@ class KeyBindingsTest {
     }
 
     @Test
+    void sauvegardeAncienne_toucheChoisieDansUnContexteMasqueProtegee() {
+        // L'utilisateur avait mis le suivi caméra (GLOBAL) sur T, avant PILOT_RECENTER.
+        KeyBindings ancienne = new KeyBindings();
+        ancienne.rebindPrimary(GameAction.CAMERA_FOLLOW, KeyEvent.VK_T);
+        java.util.Properties p = new java.util.Properties();
+        ancienne.writeTo(p);
+        p.remove("key." + GameAction.PILOT_VIEW.name());
+        p.remove("key." + GameAction.PILOT_RECENTER.name());
+
+        KeyBindings b = new KeyBindings();
+        b.readFrom(p);
+        assertEquals(GameAction.CAMERA_FOLLOW, b.actionFor(KeyEvent.VK_T, true), "T reste le suivi en pilotage");
+        assertTrue(b.keysOf(GameAction.PILOT_RECENTER).isEmpty(), "PILOT_RECENTER reste à assigner");
+        // Masquage prévu par les défauts : VIEW_ABOVE sauvegardée sur V, PILOT_VIEW garde V.
+        assertEquals(GameAction.PILOT_VIEW, b.actionFor(KeyEvent.VK_V, true));
+        assertEquals(GameAction.VIEW_ABOVE, b.actionFor(KeyEvent.VK_V, false));
+    }
+
+    @Test
     void resetRetablitLesDefauts() {
         KeyBindings b = new KeyBindings();
         b.rebindPrimary(GameAction.CAM_FWD, KeyEvent.VK_J);

@@ -49,7 +49,8 @@ import loader.Skeleton;
  * dessin rejoue la display list de repos, sans pose calculée ni skinning. Les phases
  * et l'allure continuent d'avancer : au retour, l'animation repart d'un fondu. Un
  * agent hors de l'écran ({@link #setOffScreen()}) passe au repos sans fondu et en
- * revient sans fondu : personne ne le voit.
+ * revient sans fondu : personne ne le voit. En pause (temps figé), le fondu se pose
+ * d'un coup sur sa cible.
  *
  * <p>Sans OpenGL : testable sur les vrais GLB par {@code GLBData}.
  */
@@ -173,12 +174,28 @@ public final class AgentAnimator {
     /**
      * Agent hors de l'écran (culling) : au repos tout de suite, sans fondu, donc ni
      * pose ni skinning tant qu'il n'est pas redessiné. Phases et allure continuent
-     * d'avancer. Le retour passe par {@link #setDetailNear}.
+     * d'avancer. La cible du niveau de détail ({@link #detailNear()}) est gardée : au
+     * retour, l'hystérésis part de l'état d'avant la sortie. Le retour passe par
+     * {@link #setDetailNear}, puis {@link #refreshPose()} pour la frame en cours.
      */
     public void setOffScreen() {
         offScreen = true;
-        detailNear = false;
         detail = 0f;
+    }
+
+    /**
+     * Recalcule la pose aux phases courantes, sans avancer le temps : pour un agent
+     * revenu à l'écran après {@link #advance} de la frame (sinon dessiné une frame au
+     * repos). Ne fait rien au repos.
+     */
+    public void refreshPose() {
+        pureClip = null;
+        if (detail <= 0f) return;
+        computePose();
+        if (detail < 1f) {
+            pose.blend(poseRest, pose, detail);
+            pureClip = null;
+        }
     }
 
     /** Vrai entre {@link #setOffScreen()} et le {@link #setDetailNear} suivant. */
@@ -274,18 +291,16 @@ public final class AgentAnimator {
         idlePhase = frac(idlePhase + dt / idle.duration);
         locoPhase = frac(locoPhase + dt * cadenceHz);
 
-        // Niveau de détail : fondu vers le repos, puis plus de pose du tout.
-        if (detailNear) detail = Math.min(1f, detail + step);
+        // Niveau de détail : fondu vers le repos, puis plus de pose du tout. Hors écran,
+        // au repos. Temps figé (pause) : le fondu se pose sur sa cible, sinon un agent pris
+        // en plein fondu serait skinné toute la pause, ou resterait au repos au zoom.
+        if (offScreen) detail = 0f;
+        else if (!(dt > 0)) detail = detailNear ? 1f : 0f;
+        else if (detailNear) detail = Math.min(1f, detail + step);
         else detail = Math.max(0f, detail - step);
         if (detail < 1e-6f) detail = 0f;               // 0,8 − 4 × 0,2f ne fait pas toujours 0
         else if (detail > 1f - 1e-6f) detail = 1f;
-        pureClip = null;
-        if (detail <= 0f) return;
-        computePose();
-        if (detail < 1f) {
-            pose.blend(poseRest, pose, detail);
-            pureClip = null;
-        }
+        refreshPose();
     }
 
     /** Pose : locomotion (mélange d'allures), puis mélange avec idle. */

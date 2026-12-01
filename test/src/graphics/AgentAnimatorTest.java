@@ -343,5 +343,37 @@ class AgentAnimatorTest {
         assertEquals(0.2f, a.detailWeight(), 1e-6f);
     }
 
+    @Test
+    void horsEcran_retourGardeLHysteresisDAvant() {
+        AgentAnimator a = neuf(4);
+        for (int t = 0; t <= 5; t++) avance(a, t, PAS);
+        a.setOffScreen();
+        avance(a, 6, PAS);
+        assertTrue(a.detailNear(), "la cible d'avant la sortie est gardée");
+        // Retour à 33 px, seuil 30 : animé avant, donc encore animé (pas besoin de 36).
+        a.setDetailNear(AgentAnimator.nearDetail(a.detailNear(), 33, 30));
+        assertEquals(1f, a.detailWeight());
+        // Pose de la frame recalculée sans avancer le temps.
+        double phase = a.locoPhase();
+        a.refreshPose();
+        assertEquals(phase, a.locoPhase(), 0);
+        assertEquals("walk", a.pureClip().name);
+    }
+
+    @Test
+    void pause_leFonduDuNiveauDeDetailSePoseDUnCoup() {
+        AgentAnimator a = neuf(4);
+        for (int t = 0; t <= 5; t++) avance(a, t, PAS);
+        a.setDetailNear(false);
+        avance(a, 6, PAS);
+        assertEquals(0.8f, a.detailWeight(), 1e-6f);
+        avance(a, 6, PAS);   // pause : now ne bouge pas
+        assertTrue(a.atRest(), "en pause, plus de fondu (ni skinning) : au repos");
+        a.setDetailNear(true);   // zoom pendant la pause
+        avance(a, 6, PAS);
+        assertEquals(1f, a.detailWeight());
+        assertEquals("walk", a.pureClip().name, "pose figée animée, rejouée depuis le cache");
+    }
+
     private static double frac(double v) { return v - Math.floor(v); }
 }

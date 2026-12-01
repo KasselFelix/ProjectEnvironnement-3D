@@ -1271,17 +1271,23 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
         	double s = a.renderModelScale(lenX);
         	double x = agentAnchorX(a), y = agentAnchorY(a), z = agentBodyZ(a);
         	double sx = win[0], sy = win[1], best = 0;
-        	boolean any = false;
+        	boolean any = false, nearSide = false;
         	for (int axis = 0; axis < 3; axis++) {
-        		boolean ok = pickGlu.gluProject(x + (axis == 0 ? s : 0), y + (axis == 1 ? s : 0), z + (axis == 2 ? s : 0),
-        				mv, 0, proj, 0, view, 0, lodWin, 0);
+        		double px = x + (axis == 0 ? s : 0), py = y + (axis == 1 ? s : 0), pz = z + (axis == 2 ? s : 0);
+        		boolean ok = pickGlu.gluProject(px, py, pz, mv, 0, proj, 0, view, 0, lodWin, 0);
+        		// Côté caméra : entre l'œil et le plan proche (profondeur < 0), ou derrière
+        		// l'œil (z caméra ≥ 0 ; la projection y donne une profondeur > 1, comme
+        		// au-delà du plan lointain, d'où ce test dans le repère de la caméra).
+        		double eyeZ = mv[2] * px + mv[6] * py + mv[10] * pz + mv[14];
+        		if ((ok && lodWin[2] < 0) || eyeZ >= 0) nearSide = true;
         		if (!ok || lodWin[2] < 0 || lodWin[2] > 1) continue;
         		any = true;
         		best = Math.max(best, Math.hypot(lodWin[0] - sx, lodWin[1] - sy));
         	}
-        	// Ancre à l'écran mais les trois bouts derrière la caméra : caméra collée au
-        	// modèle (suivi au rayon minimal), donc très grand à l'écran, pas minuscule.
-        	if (!any) best = Double.POSITIVE_INFINITY;
+        	// Ancre à l'écran mais aucun bout projeté, dont un derrière la caméra : caméra
+        	// collée au modèle (suivi au rayon minimal), donc très grand à l'écran. Des bouts
+        	// au-delà du plan lointain seulement : agent au bord de la vue, minuscule (best = 0).
+        	if (!any && nearSide) best = Double.POSITIVE_INFINITY;
         	a.setRenderDetail(best, lodPx);
         }
         private final double[] lodWin = new double[3];
@@ -2682,6 +2688,9 @@ public class Landscape implements GLEventListener, KeyListener, MouseListener {
         		// un glTranslatef posé après les étoiles.
         		followShiftX = 0f;
         		followShiftY = 0f;
+        		// 1re personne : l'œil est celui de l'agent, le suivi est forcé (un défilement
+        		// en 3e personne ou en vue de dessus l'avait peut-être coupé).
+        		if (firstPersonControl()) cameraFollow = true;
         		if (cameraFollow && selectedAgent != null) {
         			int w = _myWorld.getWidth();
         			int h = _myWorld.getHeight();
